@@ -109,3 +109,20 @@ test('Playoff matches enforce valid orden_llave bounds and immutable fase/orden_
   assert.ok(rulesSource.includes('incoming().fase == existing().fase'));
   assert.ok(rulesSource.includes("incoming().get('orden_llave', null) == existing().get('orden_llave', null)"));
 });
+
+test('estadisticas_partido is publicly readable, Admin-only write, non-PII, and enforces points range and composite ID', () => {
+  const validator =
+    rulesSource.match(/function isValidEstadisticaPartido\(data, statId\)\s*\{[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(validator.includes("hasOnly(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])"));
+  assert.ok(validator.includes('isValidJugadorId(data.jugador_id)'));
+  assert.ok(validator.includes("statId == (data.partido_id + '__' + data.jugador_id)"));
+  assert.ok(validator.includes('data.puntos is int && data.puntos >= 0 && data.puntos <= 200'));
+  assert.equal(validator.includes('dni'), false);
+
+  const matchBlock =
+    rulesSource.match(/match \/estadisticas_partido\/\{statId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(matchBlock.includes('allow list: if true;'));
+  assert.ok(matchBlock.includes('isValidEstadisticaPartido(incoming(), statId) && isAdmin()'));
+  assert.ok(matchBlock.includes("affectedKeys().hasOnly(['puntos'])"));
+});
+

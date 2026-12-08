@@ -349,6 +349,19 @@ service cloud.firestore {
         && isValidPartidoScoreState(data);
     }
 
+    // Public match scoring stats: strictly non-PII (no DNI/personal data),
+    // deterministic ID partido_id__jugador_id, integer points in [0, 200].
+    function isValidEstadisticaPartido(data, statId) {
+      return data.keys().hasAll(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])
+        && data.keys().hasOnly(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])
+        && isValidId(data.partido_id)
+        && isValidId(data.categoria_id)
+        && isValidJugadorId(data.jugador_id)
+        && isValidId(data.equipo_id)
+        && statId == (data.partido_id + '__' + data.jugador_id)
+        && data.puntos is int && data.puntos >= 0 && data.puntos <= 200;
+    }
+
     function isValidPerfilUsuario(data) {
       return data.keys().hasAll(['email', 'nombre', 'rol', 'activo'])
         && data.keys().hasOnly(['email', 'nombre', 'rol', 'equipo_id', 'activo'])
@@ -521,6 +534,27 @@ service cloud.firestore {
           'tiempos_muertos_local', 'tiempos_muertos_visitante'
         ]);
       allow delete: if isVerified() && isValidId(partidoId) && isAdmin();
+    }
+
+    match /estadisticas_partido/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(statId)
+        && isValidEstadisticaPartido(incoming(), statId) && isAdmin()
+        && (exists(/databases/$(database)/documents/partidos/$(incoming().partido_id))
+            || existsAfter(/databases/$(database)/documents/partidos/$(incoming().partido_id)))
+        && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
+            || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
+        && (exists(/databases/$(database)/documents/equipos/$(incoming().equipo_id))
+            || existsAfter(/databases/$(database)/documents/equipos/$(incoming().equipo_id)));
+      allow update: if isVerified() && isValidId(statId)
+        && isValidEstadisticaPartido(incoming(), statId) && isAdmin()
+        && incoming().partido_id == existing().partido_id
+        && incoming().categoria_id == existing().categoria_id
+        && incoming().jugador_id == existing().jugador_id
+        && incoming().equipo_id == existing().equipo_id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['puntos']);
+      allow delete: if isVerified() && isValidId(statId) && isAdmin();
     }
 
     // -------------------------------------------------------------------------

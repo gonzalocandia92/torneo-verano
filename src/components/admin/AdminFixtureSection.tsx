@@ -13,10 +13,12 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  EstadisticaPartido,
   Jugador,
   ParcialesPartido,
   Partido,
   PartidoEstado,
+  PlantelJugador,
   PublicTournamentSnapshot,
 } from '../../domain/types';
 import {
@@ -33,8 +35,15 @@ import {
   isPlayoffFase,
   type PlayoffFase,
 } from '../../domain/playoffs';
-import { deletePartido, savePartido } from '../../services/tournamentService';
-import { MATCH_STATUS_COLOR, MATCH_STATUS_LABEL, WoBadge } from '../shared/Badges';
+import { isValidPlayerPoints, MAX_PLAYER_MATCH_POINTS } from '../../domain/scorers';
+import {
+  clearEstadisticasForPartido,
+  deletePartido,
+  fetchEstadisticasByPartido,
+  saveEstadisticasPartido,
+  savePartido,
+} from '../../services/tournamentService';
+import { ConfBadge, MATCH_STATUS_COLOR, MATCH_STATUS_LABEL, WoBadge } from '../shared/Badges';
 import { MatchSheetModal } from '../shared/MatchSheetModal';
 
 interface AdminFixtureSectionProps {
@@ -66,6 +75,10 @@ interface ResultFormState {
   useParciales: boolean;
   parcialesLocal: string[];
   parcialesVisitante: string[];
+  useScorers: boolean;
+  loadingStats: boolean;
+  existingStats: EstadisticaPartido[];
+  playerPoints: Record<string, string>;
 }
 
 export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
@@ -331,7 +344,34 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       parcialesVisitante: hasPartials
         ? p.parciales_json!.visitante.map(String)
         : ['', '', '', ''],
+      useScorers: false,
+      loadingStats: true,
+      existingStats: [],
+      playerPoints: {},
     });
+
+    void fetchEstadisticasByPartido(p.id)
+      .then((stats) => {
+        const pointsMap: Record<string, string> = {};
+        for (const s of stats) {
+          pointsMap[s.jugador_id] = String(s.puntos);
+        }
+        setResultModal((prev) => {
+          if (!prev || prev.partido.id !== p.id) return prev;
+          return {
+            ...prev,
+            loadingStats: false,
+            existingStats: stats,
+            playerPoints: pointsMap,
+            useScorers: stats.length > 0 ? true : prev.useScorers,
+          };
+        });
+      })
+      .catch(() => {
+        setResultModal((prev) =>
+          prev && prev.partido.id === p.id ? { ...prev, loadingStats: false } : prev
+        );
+      });
   };
 
   const handleResultStatusChange = (estado: PartidoEstado) => {
@@ -406,6 +446,47 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       return;
     }
 
+    // Validate optional per-player points if enabled on a finalizado match
+    const scorerEntries: Array<{ jugador_id: string; equipo_id: string; puntos: number }> = [];
+    if (estado === 'finalizado' && resultModal.useScorers) {
+      const localIns = inscripcionMap.get(partido.local_id);
+      const visitIns = inscripcionMap.get(partido.visitante_id);
+      const rosterByJugador = new Map<string, { equipo_id: string; nombre: string }>();
+
+      for (const plRow of data.planteles) {
+        if (plRow.inscripcion_equipo_id === partido.local_id && localIns) {
+          rosterByJugador.set(plRow.jugador_id, {
+            equipo_id: localIns.equipo_id,
+            nombre: plRow.nombre_completo,
+          });
+        } else if (plRow.inscripcion_equipo_id === partido.visitante_id && visitIns) {
+          rosterByJugador.set(plRow.jugador_id, {
+            equipo_id: visitIns.equipo_id,
+            nombre: plRow.nombre_completo,
+          });
+        }
+      }
+
+      for (const [jugadorId, rawVal] of Object.entries(resultModal.playerPoints)) {
+        const trimmed = rawVal.trim();
+        if (trimmed === '') continue;
+        const parsed = Number(trimmed);
+        const meta = rosterByJugador.get(jugadorId);
+        if (!meta) continue;
+        if (!isValidPlayerPoints(parsed)) {
+          setResultError(
+            `Puntos inválidos para ${meta.nombre}: ingresá un entero entre 0 y ${MAX_PLAYER_MATCH_POINTS}.`
+          );
+          return;
+        }
+        scorerEntries.push({
+          jugador_id: jugadorId,
+          equipo_id: meta.equipo_id,
+          puntos: parsed,
+        });
+      }
+    }
+
     setSaving(true);
     try {
       await savePartido({
@@ -415,6 +496,18 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         puntos_visitante: pv,
         parciales_json: parciales,
       });
+
+      if (estado === 'finalizado' && resultModal.useScorers) {
+        await saveEstadisticasPartido({
+          partidoId: partido.id,
+          categoriaId: partido.categoria_id,
+          entries: scorerEntries,
+          existingStats: resultModal.existingStats,
+        });
+      } else if (estado !== 'finalizado' && resultModal.existingStats.length > 0) {
+        await clearEstadisticasForPartido(resultModal.existingStats);
+      }
+
       await onRefresh();
       const wasPlayoff = isPlayoffFase(partido.fase);
       setResultModal(null);
@@ -963,7 +1056,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         >
           <form
             onSubmit={handleSaveResult}
-            className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto"
+            className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
@@ -1149,6 +1242,148 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                         </div>
                       </div>
                     )}
+
+                    {/* Optional Per-Player Points Section (Goleadores) */}
+                    <div className="pt-3 border-t border-slate-100 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={resultModal.useScorers}
+                            onChange={(e) =>
+                              setResultModal((p) =>
+                                p ? { ...p, useScorers: e.target.checked } : null
+                              )
+                            }
+                            className="w-4 h-4 rounded accent-orange-600"
+                          />
+                          <span className="text-xs font-semibold text-slate-700">
+                            Cargar puntos por jugador — Goleadores (opcional)
+                          </span>
+                        </label>
+                        {resultModal.loadingStats && (
+                          <span className="text-[11px] text-slate-400">Cargando puntos...</span>
+                        )}
+                      </div>
+
+                      {resultModal.useScorers && (() => {
+                        const renderTeamPointsEditor = (
+                          inscripcionId: string,
+                          sideLabel: string,
+                          targetScoreStr: string
+                        ) => {
+                          const roster: PlantelJugador[] = data.planteles
+                            .filter(
+                              (pl) => pl.inscripcion_equipo_id === inscripcionId && pl.habilitado
+                            )
+                            .sort(
+                              (a, b) =>
+                                a.dorsal - b.dorsal ||
+                                a.nombre_completo.localeCompare(b.nombre_completo, 'es')
+                            );
+                          const enteredSum = roster.reduce((acc, pl) => {
+                            const raw = resultModal.playerPoints[pl.jugador_id]?.trim() ?? '';
+                            if (raw === '') return acc;
+                            const num = Number(raw);
+                            return Number.isInteger(num) && num >= 0 ? acc + num : acc;
+                          }, 0);
+                          const targetScore = Number(targetScoreStr);
+                          const hasTarget = targetScoreStr.trim() !== '' && Number.isFinite(targetScore);
+                          const matchesTarget = hasTarget && enteredSum === targetScore;
+
+                          return (
+                            <div className="rounded-xl bg-slate-50 border border-slate-200 overflow-hidden">
+                              <div className="px-3 py-2 border-b border-slate-200 bg-white flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900 truncate">
+                                  {getTeamName(inscripcionId)} ({sideLabel})
+                                </span>
+                                <span
+                                  className={`font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap ${
+                                    matchesTarget
+                                      ? 'text-emerald-700'
+                                      : enteredSum > 0 && hasTarget
+                                        ? 'text-amber-700'
+                                        : 'text-slate-500'
+                                  }`}
+                                >
+                                  Suma: {enteredSum}
+                                  {hasTarget ? ` / ${targetScore}` : ''} pts
+                                </span>
+                              </div>
+
+                              {roster.length === 0 ? (
+                                <div className="p-3 text-xs text-slate-500">
+                                  Sin jugadores habilitados en el plantel.
+                                </div>
+                              ) : (
+                                <ul className="divide-y divide-slate-200/70 max-h-56 overflow-y-auto">
+                                  {roster.map((pl) => (
+                                    <li
+                                      key={pl.id}
+                                      className="px-3 py-1.5 flex items-center justify-between gap-2"
+                                    >
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="font-mono text-[11px] font-bold text-slate-500 w-6 tabular-nums shrink-0">
+                                          #{pl.dorsal}
+                                        </span>
+                                        <span className="text-xs font-medium text-slate-800 truncate">
+                                          {pl.nombre_completo}
+                                        </span>
+                                        {pl.es_confederado && <ConfBadge />}
+                                      </div>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={MAX_PLAYER_MATCH_POINTS}
+                                        step={1}
+                                        placeholder="—"
+                                        aria-label={`Puntos de ${pl.nombre_completo}`}
+                                        value={resultModal.playerPoints[pl.jugador_id] ?? ''}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setResultModal((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  playerPoints: {
+                                                    ...prev.playerPoints,
+                                                    [pl.jugador_id]: val,
+                                                  },
+                                                }
+                                              : null
+                                          );
+                                        }}
+                                        className="w-16 px-2 py-1 rounded-lg bg-white border border-slate-200 font-mono text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-600 shrink-0"
+                                      />
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          );
+                        };
+
+                        return (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              {renderTeamPointsEditor(
+                                resultModal.partido.local_id,
+                                'Local',
+                                resultModal.puntos_local
+                              )}
+                              {renderTeamPointsEditor(
+                                resultModal.partido.visitante_id,
+                                'Visit.',
+                                resultModal.puntos_visitante
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Dejá vacío si no jugó o no querés registrar su planilla. Ingresá 0 si jugó sin anotar (cuenta como PJ).
+                            </p>
+                          </div>
+                        );
+                      })()}
+                    </div>
                   </div>
                 )}
               </>

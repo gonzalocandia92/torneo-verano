@@ -19,6 +19,9 @@
 7. **Playoffs Slot Uniqueness & Write Permissions (`partidos`)**:
    - Only active Admins (`isAdmin()`) can create, update, or delete playoff matches (`octavos`, `cuartos`, `semis`, `tercer_puesto`, `final`); public and delegates have read-only access.
    - `UNIQUE(categoria_id, fase, orden_llave)` is enforced atomically in Firestore Rules via deterministic document ID `playoff__{categoria_id}__{fase}__{orden_llave}`, strict `orden_llave` phase bounds (`octavos` 1..8, `cuartos` 1..4, `semis` 1..2, `tercer_puesto` 1, `final` 1), and immutability of `categoria_id`, `fase`, and `orden_llave` on `update`.
+8. **Public Scorers Stats (`estadisticas_partido`)**:
+   - Public read (`get`/`list`, lazily queried by `categoria_id` only when opening the Goleadores tab) and strictly Admin-only writes (`create`/`update`/`delete`).
+   - Strict schema `hasOnly(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])` (zero DNI or personal data), opaque `jugador_id` (`jug_<20-hex>`), deterministic composite ID `{partido_id}__{jugador_id}`, integer `puntos` in `[0, 200]`, and immutable foreign keys on `update`.
 
 ## 2. Adversarial Payloads Covered in `firestore.rules.emulator.test.ts`
 1. Unauthenticated reads of `jugadores`, `planteles_privado`, `perfiles_usuario`, and `invitaciones_delegados` -> DENIED.
@@ -30,3 +33,5 @@
 7. Delegate attempting `get` or `list` on `jugadores` or on another team's `planteles_privado` -> DENIED (while reading own team's `planteles_privado` SUCCEEDS).
 8. Delegate attempting to `list` `invitaciones_delegados` or `get` another user's invitation -> DENIED.
 9. Playoffs: Admin creating/updating/deleting valid playoff matches SUCCEEDS while invalid deterministic IDs, out-of-range `orden_llave`, or mutating `orden_llave`/`fase` in-place -> DENIED; Delegate and unauthenticated users attempting to create/update/delete playoff matches -> DENIED (public `get`/`list` SUCCEEDS).
+10. Goleadores (`estadisticas_partido`): Anon `get`/`list` SUCCEEDS; Admin `create`/`update`/`delete` SUCCEEDS; Delegate and Anon writes -> DENIED; extra/PII fields (`dni`, `nombre`, `extra`), negative/float/string/>200 `puntos`, bad IDs, and immutable key updates -> DENIED.
+

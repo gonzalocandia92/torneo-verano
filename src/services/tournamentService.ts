@@ -19,6 +19,7 @@ import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import type {
   Categoria,
   Equipo,
+  EstadisticaPartido,
   InscripcionEquipo,
   InvitacionDelegado,
   Jugador,
@@ -54,6 +55,10 @@ import {
   isValidOrdenLlave,
   makePlayoffPartidoId,
 } from '../domain/playoffs';
+import {
+  isValidPlayerPoints,
+  makeEstadisticaPartidoId,
+} from '../domain/scorers';
 
 function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -1253,9 +1258,117 @@ export async function savePartido(
 export async function deletePartido(partidoId: string): Promise<void> {
   const path = `partidos/${partidoId}`;
   try {
-    await deleteDoc(doc(db, 'partidos', partidoId));
+    const statsSnap = await getDocs(
+      query(collection(db, 'estadisticas_partido'), where('partido_id', '==', partidoId), limit(100))
+    );
+    const batch = writeBatch(db);
+    statsSnap.docs.forEach((d) => batch.delete(d.ref));
+    batch.delete(doc(db, 'partidos', partidoId));
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Lazy CRUD: Estadísticas de Partido (Goleadores)
+// NEVER fetched during initial public portal snapshot load.
+// -----------------------------------------------------------------------------
+export async function fetchEstadisticasByCategoria(
+  categoriaId: string
+): Promise<EstadisticaPartido[]> {
+  const path = 'estadisticas_partido';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('categoria_id', '==', categoriaId), limit(1000))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as EstadisticaPartido);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchEstadisticasByPartido(
+  partidoId: string
+): Promise<EstadisticaPartido[]> {
+  const path = 'estadisticas_partido';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('partido_id', '==', partidoId), limit(100))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as EstadisticaPartido);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveEstadisticasPartido(params: {
+  partidoId: string;
+  categoriaId: string;
+  entries: Array<{ jugador_id: string; equipo_id: string; puntos: number }>;
+  existingStats: EstadisticaPartido[];
+}): Promise<void> {
+  const path = `estadisticas_partido/${params.partidoId}`;
+  const existingById = new Map(params.existingStats.map((s) => [s.id, s]));
+  const desiredIds = new Set<string>();
+  const batch = writeBatch(db);
+  let mutations = 0;
+
+  for (const entry of params.entries) {
+    if (!isValidJugadorId(entry.jugador_id)) {
+      throw new Error('Identificador de jugador inválido al guardar estadísticas.');
+    }
+    if (!isValidPlayerPoints(entry.puntos)) {
+      throw new Error('Los puntos por jugador deben ser un número entero entre 0 y 200.');
+    }
+    const statId = makeEstadisticaPartidoId(params.partidoId, entry.jugador_id);
+    desiredIds.add(statId);
+    const existing = existingById.get(statId);
+    const ref = doc(db, 'estadisticas_partido', statId);
+
+    if (!existing) {
+      batch.set(ref, {
+        partido_id: params.partidoId,
+        categoria_id: params.categoriaId,
+        jugador_id: entry.jugador_id,
+        equipo_id: entry.equipo_id,
+        puntos: entry.puntos,
+      });
+      mutations += 1;
+    } else if (existing.puntos !== entry.puntos) {
+      batch.update(ref, { puntos: entry.puntos });
+      mutations += 1;
+    }
+  }
+
+  for (const existing of params.existingStats) {
+    if (!desiredIds.has(existing.id)) {
+      batch.delete(doc(db, 'estadisticas_partido', existing.id));
+      mutations += 1;
+    }
+  }
+
+  if (mutations === 0) return;
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function clearEstadisticasForPartido(
+  existingStats: EstadisticaPartido[]
+): Promise<void> {
+  if (existingStats.length === 0) return;
+  const batch = writeBatch(db);
+  for (const s of existingStats) {
+    batch.delete(doc(db, 'estadisticas_partido', s.id));
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'estadisticas_partido');
   }
 }
 

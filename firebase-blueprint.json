@@ -341,6 +341,43 @@
         "estado"
       ]
     },
+    "EstadisticaPartido": {
+      "title": "EstadisticaPartido",
+      "description": "Puntos anotados por jugador en un partido (lectura pública sin DNI ni datos personales; ID compuesto partido_id__jugador_id).",
+      "type": "object",
+      "properties": {
+        "partido_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoria_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jugador_id": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 24,
+          "pattern": "^jug_[a-f0-9]{20}$"
+        },
+        "equipo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "puntos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 200
+        }
+      },
+      "required": ["partido_id", "categoria_id", "jugador_id", "equipo_id", "puntos"]
+    },
     "PerfilUsuario": {
       "title": "PerfilUsuario",
       "description": "Perfil de usuario autenticado con rol RBAC (PII restringido al propio usuario o Admin).",
@@ -520,6 +557,10 @@
     "/partidos/{partidoId}": {
       "schema": { "$ref": "#/entities/Partido" },
       "description": "Fixture y resultados por categoría/zona (lectura pública, escritura Admin)."
+    },
+    "/estadisticas_partido/{statId}": {
+      "schema": { "$ref": "#/entities/EstadisticaPartido" },
+      "description": "Puntos por jugador y partido para la tabla de goleadores (lectura pública sin PII, escritura solo Admin)."
     },
     "/invitaciones_delegados/{inviteId}": {
       "schema": { "$ref": "#/entities/InvitacionDelegado" },

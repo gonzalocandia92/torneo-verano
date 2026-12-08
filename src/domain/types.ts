@@ -160,6 +160,32 @@ export interface StandingRow {
   pts: number;
 }
 
+export interface EstadisticaPartido {
+  id: string; // Deterministic composite key `${partido_id}__${jugador_id}`
+  partido_id: string;
+  categoria_id: string;
+  jugador_id: string; // Opaque non-PII ID (`jug_<20-hex>`)
+  equipo_id: string;
+  puntos: number;
+}
+
+export interface ScorerRow {
+  posicion: number;
+  jugador_id: string;
+  nombre_completo: string;
+  dorsal: number | null;
+  es_confederado: boolean;
+  equipo_id: string;
+  inscripcion_id: string | null;
+  equipo_nombre: string;
+  equipo_nombre_corto: string;
+  equipo_color: string;
+  equipo_escudo_url: string | null;
+  pj: number;
+  puntos: number;
+  promedio: number;
+}
+
 export interface PublicTournamentSnapshot {
   torneos: Torneo[];
   categorias: Categoria[];
@@ -169,3 +195,4 @@ export interface PublicTournamentSnapshot {
   planteles: PlantelJugador[];
   partidos: Partido[];
 }
+

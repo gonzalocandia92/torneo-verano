@@ -527,3 +527,115 @@ test('playoffs: delegate and unauthenticated users cannot create, update, or del
   await assertFails(updateDoc(doc(asAnon(), 'partidos', playoffId), { cancha: 'Hack' }));
   await assertFails(deleteDoc(doc(asAnon(), 'partidos', playoffId)));
 });
+
+// -----------------------------------------------------------------------------
+// Phase 2 · Paso 4: Goleadores (estadisticas_partido)
+// -----------------------------------------------------------------------------
+test('estadisticas_partido: anon can read; only admin can create/update/delete; delegates and anon denied writes', async () => {
+  const adminDb = asAdmin();
+  const partidoId = 'p_stats_1';
+  const statId = `${partidoId}__${JUG_1}`;
+
+  await assertSucceeds(
+    setDoc(
+      doc(adminDb, 'partidos', partidoId),
+      partido({ estado: 'finalizado', puntos_local: 78, puntos_visitante: 72 })
+    )
+  );
+
+  const validStat = {
+    partido_id: partidoId,
+    categoria_id: 'cat1',
+    jugador_id: JUG_1,
+    equipo_id: 'e1',
+    puntos: 22,
+  };
+
+  // Admin can create and update puntos
+  await assertSucceeds(setDoc(doc(adminDb, 'estadisticas_partido', statId), validStat));
+  await assertSucceeds(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { puntos: 24 }));
+
+  // Unauthenticated (anon) can get and list filtered by categoria_id
+  await assertSucceeds(getDoc(doc(asAnon(), 'estadisticas_partido', statId)));
+  await assertSucceeds(
+    getDocs(query(collection(asAnon(), 'estadisticas_partido'), where('categoria_id', '==', 'cat1')))
+  );
+
+  // Active delegate CANNOT create, update, or delete estadisticas_partido
+  await assertFails(
+    setDoc(doc(asDelA(), 'estadisticas_partido', `${partidoId}__${JUG_2}`), {
+      partido_id: partidoId,
+      categoria_id: 'cat1',
+      jugador_id: JUG_2,
+      equipo_id: 'e2',
+      puntos: 15,
+    })
+  );
+  await assertFails(updateDoc(doc(asDelA(), 'estadisticas_partido', statId), { puntos: 30 }));
+  await assertFails(deleteDoc(doc(asDelA(), 'estadisticas_partido', statId)));
+
+  // Anon CANNOT create, update, or delete estadisticas_partido
+  await assertFails(
+    setDoc(doc(asAnon(), 'estadisticas_partido', `${partidoId}__${JUG_2}`), {
+      partido_id: partidoId,
+      categoria_id: 'cat1',
+      jugador_id: JUG_2,
+      equipo_id: 'e2',
+      puntos: 10,
+    })
+  );
+  await assertFails(updateDoc(doc(asAnon(), 'estadisticas_partido', statId), { puntos: 99 }));
+  await assertFails(deleteDoc(doc(asAnon(), 'estadisticas_partido', statId)));
+
+  // Admin can delete
+  await assertSucceeds(deleteDoc(doc(adminDb, 'estadisticas_partido', statId)));
+});
+
+test('estadisticas_partido: rejects extra/PII fields, negative or out-of-range/non-int points, bad IDs, and immutable key mutations', async () => {
+  const adminDb = asAdmin();
+  const partidoId = 'p_stats_val';
+  const statId = `${partidoId}__${JUG_1}`;
+
+  await assertSucceeds(
+    setDoc(
+      doc(adminDb, 'partidos', partidoId),
+      partido({ estado: 'finalizado', puntos_local: 80, puntos_visitante: 70 })
+    )
+  );
+
+  const base = {
+    partido_id: partidoId,
+    categoria_id: 'cat1',
+    jugador_id: JUG_1,
+    equipo_id: 'e1',
+    puntos: 18,
+  };
+
+  // Extra fields (including PII like dni or nombre) are rejected
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, dni: '38111222' }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, extra: 'nope' }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, nombre: 'Juan' }));
+
+  // Negative, float, string, and >200 points are rejected
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: -1 }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: 12.5 }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: '18' }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: 201 }));
+
+  // Non-deterministic doc ID and raw DNI jugador_id are rejected
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', 'random_stat_id'), base));
+  await assertFails(
+    setDoc(doc(adminDb, 'estadisticas_partido', `${partidoId}__38111222`), {
+      ...base,
+      jugador_id: '38111222',
+    })
+  );
+
+  // Valid 0 points succeeds; update cannot set negative, add extra field, or mutate keys
+  await assertSucceeds(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: 0 }));
+  await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { puntos: -5 }));
+  await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { dni: '38111222' }));
+  await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { equipo_id: 'e2' }));
+  await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { categoria_id: 'cat_exp' }));
+});
+

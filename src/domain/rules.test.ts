@@ -12,6 +12,11 @@ import {
   makePlayoffPartidoId,
 } from './playoffs';
 import {
+  calculateScorersLeaderboard,
+  isValidPlayerPoints,
+  makeEstadisticaPartidoId,
+} from './scorers';
+import {
   checkRosterDniConflict,
   deriveJugadorIdFromDni,
   formatNombreCompleto,
@@ -712,4 +717,153 @@ test('Playoffs domain: orden_llave bounds, deterministic slot IDs, conflict dete
   assert.equal(bracket.thirdPlaceMatch?.id, thirdPlace.id);
   assert.equal(bracket.championInscripcionId, `${catId}__eq_vsm`);
 });
+
+test('Goleadores leaderboard: aggregates PJ, total points, PPG average, tie-breakers, and ignores non-finalized/other-category stats without PII', () => {
+  const seed = buildSeedDataset();
+  const catId = seed.categorias[0].id;
+  const regatasPlayers = seed.planteles.filter(
+    (p) => p.inscripcion_equipo_id === `${catId}__eq_regatas`
+  );
+  const hinduPlayers = seed.planteles.filter(
+    (p) => p.inscripcion_equipo_id === `${catId}__eq_hindu`
+  );
+
+  // Validation checks
+  assert.equal(isValidPlayerPoints(0), true);
+  assert.equal(isValidPlayerPoints(42), true);
+  assert.equal(isValidPlayerPoints(200), true);
+  assert.equal(isValidPlayerPoints(-1), false);
+  assert.equal(isValidPlayerPoints(201), false);
+  assert.equal(isValidPlayerPoints(12.5), false);
+  assert.equal(
+    makeEstadisticaPartidoId('partido_f1_reg_hin', regatasPlayers[0].jugador_id),
+    `partido_f1_reg_hin__${regatasPlayers[0].jugador_id}`
+  );
+
+  // Add a 2nd finished match (including a playoff final) + keep a programado match
+  const extraFinishedPlayoff: Partido = {
+    ...seed.partidos[0],
+    id: makePlayoffPartidoId(catId, 'final', 1),
+    fase: 'final',
+    orden_llave: 1,
+    zona_id: null,
+    local_id: `${catId}__eq_regatas`,
+    visitante_id: `${catId}__eq_hindu`,
+    estado: 'finalizado',
+    puntos_local: 84,
+    puntos_visitante: 79,
+  };
+
+  const p1 = regatasPlayers[0]; // Lucas Fernández (2 games: 20 + 0 = 20 pts, 2 PJ, 10.0 PPG)
+  const p2 = regatasPlayers[1]; // Martín Gómez (2 games: 15 + 18 = 33 pts, 2 PJ, 16.5 PPG)
+  const p3 = hinduPlayers[0]; // 1 game: 20 pts, 1 PJ, 20.0 PPG -> tied on 20 pts with p1, wins on PPG!
+  const p4 = hinduPlayers[1]; // 1 game: 0 pts -> excluded from scorers leaderboard
+
+  const estadisticas = [
+    {
+      id: makeEstadisticaPartidoId('partido_f1_reg_hin', p1.jugador_id),
+      partido_id: 'partido_f1_reg_hin',
+      categoria_id: catId,
+      jugador_id: p1.jugador_id,
+      equipo_id: 'eq_regatas',
+      puntos: 20,
+    },
+    {
+      id: makeEstadisticaPartidoId(extraFinishedPlayoff.id, p1.jugador_id),
+      partido_id: extraFinishedPlayoff.id,
+      categoria_id: catId,
+      jugador_id: p1.jugador_id,
+      equipo_id: 'eq_regatas',
+      puntos: 0, // played 2nd game, scored 0 -> PJ must be 2, PPG = 10.0
+    },
+    {
+      id: makeEstadisticaPartidoId('partido_f1_reg_hin', p2.jugador_id),
+      partido_id: 'partido_f1_reg_hin',
+      categoria_id: catId,
+      jugador_id: p2.jugador_id,
+      equipo_id: 'eq_regatas',
+      puntos: 15,
+    },
+    {
+      id: makeEstadisticaPartidoId(extraFinishedPlayoff.id, p2.jugador_id),
+      partido_id: extraFinishedPlayoff.id,
+      categoria_id: catId,
+      jugador_id: p2.jugador_id,
+      equipo_id: 'eq_regatas',
+      puntos: 18,
+    },
+    {
+      id: makeEstadisticaPartidoId('partido_f1_reg_hin', p3.jugador_id),
+      partido_id: 'partido_f1_reg_hin',
+      categoria_id: catId,
+      jugador_id: p3.jugador_id,
+      equipo_id: 'eq_hindu',
+      puntos: 20,
+    },
+    {
+      id: makeEstadisticaPartidoId('partido_f1_reg_hin', p4.jugador_id),
+      partido_id: 'partido_f1_reg_hin',
+      categoria_id: catId,
+      jugador_id: p4.jugador_id,
+      equipo_id: 'eq_hindu',
+      puntos: 0,
+    },
+    // Ignored: belongs to programado match
+    {
+      id: makeEstadisticaPartidoId('partido_f2_reg_sar', p1.jugador_id),
+      partido_id: 'partido_f2_reg_sar',
+      categoria_id: catId,
+      jugador_id: p1.jugador_id,
+      equipo_id: 'eq_regatas',
+      puntos: 50,
+    },
+    // Ignored: other category
+    {
+      id: makeEstadisticaPartidoId('partido_f1_reg_hin', p3.jugador_id),
+      partido_id: 'partido_f1_reg_hin',
+      categoria_id: 'cat_otra',
+      jugador_id: p3.jugador_id,
+      equipo_id: 'eq_hindu',
+      puntos: 99,
+    },
+  ];
+
+  const rows = calculateScorersLeaderboard({
+    estadisticas,
+    planteles: seed.planteles,
+    equipos: seed.equipos,
+    inscripciones: seed.inscripciones,
+    partidos: [...seed.partidos, extraFinishedPlayoff],
+    categoriaId: catId,
+  });
+
+  assert.equal(rows.length, 3);
+  // #1: p2 (33 pts, 2 PJ, 16.5 PPG)
+  assert.equal(rows[0].posicion, 1);
+  assert.equal(rows[0].jugador_id, p2.jugador_id);
+  assert.equal(rows[0].pj, 2);
+  assert.equal(rows[0].puntos, 33);
+  assert.equal(rows[0].promedio, 16.5);
+
+  // #2: p3 (20 pts, 1 PJ, 20.0 PPG beats p1 on PPG)
+  assert.equal(rows[1].posicion, 2);
+  assert.equal(rows[1].jugador_id, p3.jugador_id);
+  assert.equal(rows[1].pj, 1);
+  assert.equal(rows[1].puntos, 20);
+  assert.equal(rows[1].promedio, 20);
+
+  // #3: p1 (20 pts, 2 PJ, 10.0 PPG)
+  assert.equal(rows[2].posicion, 3);
+  assert.equal(rows[2].jugador_id, p1.jugador_id);
+  assert.equal(rows[2].pj, 2);
+  assert.equal(rows[2].puntos, 20);
+  assert.equal(rows[2].promedio, 10);
+
+  // Verify zero DNI leaks in leaderboard rows
+  const serialized = JSON.stringify(rows);
+  for (const j of seed.jugadores) {
+    assert.equal(serialized.includes(j.dni), false, `DNI ${j.dni} leaked into scorers rows!`);
+  }
+});
+
 

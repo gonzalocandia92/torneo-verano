@@ -1,15 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarDays, GitBranch, Lock, ShieldCheck, Trophy, Users, Eye } from 'lucide-react';
+import { CalendarDays, GitBranch, Lock, Medal, ShieldCheck, Trophy, Users, Eye } from 'lucide-react';
 import type { PublicTournamentSnapshot } from '../../domain/types';
 import { selectDefaultTournament } from '../../domain/validation';
 import { TORNEO_ESTADO_LABEL } from '../shared/Badges';
 import { FixtureView } from './FixtureView';
 import { StandingsView } from './StandingsView';
 import { PlayoffsView } from './PlayoffsView';
+import { ScorersView } from './ScorersView';
 import { TeamsView } from './TeamsView';
 import { TeamProfileView } from './TeamProfileView';
 
-export type PublicTab = 'fixture' | 'posiciones' | 'playoffs' | 'equipos';
+export type PublicTab = 'fixture' | 'posiciones' | 'playoffs' | 'goleadores' | 'equipos';
 
 interface PublicPortalProps {
   data: PublicTournamentSnapshot;
@@ -104,6 +105,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     { id: 'fixture', label: 'Fixture', icon: <CalendarDays className="w-5 h-5" /> },
     { id: 'posiciones', label: 'Posiciones', icon: <Trophy className="w-5 h-5" /> },
     { id: 'playoffs', label: 'Playoffs', icon: <GitBranch className="w-5 h-5" /> },
+    { id: 'goleadores', label: 'Goleadores', icon: <Medal className="w-5 h-5" /> },
     { id: 'equipos', label: 'Equipos', icon: <Users className="w-5 h-5" /> },
   ];
 
@@ -129,7 +131,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
 
           {/* Zone 2: Clean typographic desktop navigation */}
           <nav
-            className="hidden md:flex items-center gap-7 text-sm font-semibold"
+            className="hidden md:flex items-center gap-6 text-sm font-semibold"
             aria-label="Navegación principal"
           >
             {navItems.map((item) => {
@@ -385,6 +387,17 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             equipos={data.equipos}
             onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
           />
+        ) : activeTab === 'goleadores' ? (
+          <ScorersView
+            categoriaId={activeCategoria.id}
+            categoriaNombre={activeCategoria.nombre}
+            isPreviewMode={isPreviewMode}
+            planteles={plantelesForCategoria}
+            equipos={data.equipos}
+            inscripciones={inscripcionesForCategoria}
+            partidos={partidosForCategoria}
+            onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
+          />
         ) : (
           <TeamsView
             torneo={activeTorneo}
@@ -404,7 +417,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
         aria-label="Navegación móvil"
       >
-        <div className="grid grid-cols-4 h-16">
+        <div className="grid grid-cols-5 h-16">
           {navItems.map((item) => {
             const active = activeTab === item.id && !selectedTeamInscripcionId;
             return (
@@ -412,12 +425,12 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => handleSwitchTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-600 ${
+                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-600 ${
                   active ? 'text-orange-600' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 {item.icon}
-                <span className="text-[11px] font-semibold tracking-tight leading-none">
+                <span className="text-[10px] font-semibold tracking-tight leading-none truncate max-w-full">
                   {item.label}
                 </span>
               </button>
