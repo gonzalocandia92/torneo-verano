@@ -1,6 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Check, ClipboardCheck, Pencil, Plus, Trash2, X } from 'lucide-react';
+import {
+  Calculator,
+  Check,
+  ClipboardCheck,
+  FileText,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
+  Jugador,
   ParcialesPartido,
   Partido,
   PartidoEstado,
@@ -14,9 +24,11 @@ import {
 } from '../../domain/validation';
 import { deletePartido, savePartido } from '../../services/tournamentService';
 import { MATCH_STATUS_COLOR, MATCH_STATUS_LABEL, WoBadge } from '../shared/Badges';
+import { MatchSheetModal } from '../shared/MatchSheetModal';
 
 interface AdminFixtureSectionProps {
   data: PublicTournamentSnapshot;
+  jugadores: Jugador[];
   onRefresh: () => Promise<void>;
 }
 
@@ -40,7 +52,11 @@ interface ResultFormState {
   parcialesVisitante: string[];
 }
 
-export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({ data, onRefresh }) => {
+export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
+  data,
+  jugadores,
+  onRefresh,
+}) => {
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
 
@@ -56,6 +72,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({ data, 
   });
 
   const [resultModal, setResultModal] = useState<ResultFormState | null>(null);
+  const [sheetPartido, setSheetPartido] = useState<Partido | null>(null);
   const [resultError, setResultError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -588,7 +605,15 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({ data, 
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSheetPartido(p)}
+                      className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 min-h-[40px] whitespace-nowrap"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-orange-600" />
+                      Ver Planilla
+                    </button>
                     <button
                       type="button"
                       onClick={() => openResultModal(p)}
@@ -847,6 +872,15 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({ data, 
             </div>
           </form>
         </div>
+      )}
+      {sheetPartido && (
+        <MatchSheetModal
+          partido={sheetPartido}
+          data={data}
+          viewerRole="admin"
+          jugadores={jugadores}
+          onClose={() => setSheetPartido(null)}
+        />
       )}
     </div>
   );

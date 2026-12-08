@@ -381,4 +381,24 @@ test('active delegate CAN enroll new player, reuse existing global player, and e
   await assertSucceeds(updateDoc(doc(db, 'planteles_jugadores', `cat1__${JUG_1}`), {
     dorsal: 14, es_confederado: true,
   }));
+
+  // 4. Delete own player before deadline removes BOTH planteles_jugadores and planteles_privado
+  const batchDelete = writeBatch(db);
+  batchDelete.delete(doc(db, 'planteles_jugadores', `cat1__${JUG_NEW}`));
+  batchDelete.delete(doc(db, 'planteles_privado', `cat1__${JUG_NEW}`));
+  await assertSucceeds(batchDelete.commit());
+
+  // Verify both documents were actually removed
+  const adminDb = asAdmin();
+  const deletedPublic = await assertSucceeds(getDoc(doc(adminDb, 'planteles_jugadores', `cat1__${JUG_NEW}`)));
+  const deletedPrivate = await assertSucceeds(getDoc(doc(adminDb, 'planteles_privado', `cat1__${JUG_NEW}`)));
+  if (deletedPublic.exists() || deletedPrivate.exists()) {
+    throw new Error('Expected both planteles_jugadores and planteles_privado to be deleted');
+  }
+
+  // 5. Admin batch deletion also removes both planteles_jugadores and planteles_privado
+  const adminDelBatch = writeBatch(adminDb);
+  adminDelBatch.delete(doc(adminDb, 'planteles_jugadores', `cat1__${JUG_EXISTING_GLOBAL}`));
+  adminDelBatch.delete(doc(adminDb, 'planteles_privado', `cat1__${JUG_EXISTING_GLOBAL}`));
+  await assertSucceeds(adminDelBatch.commit());
 });

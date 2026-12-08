@@ -378,7 +378,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         {section === 'fixture' && (
-          <AdminFixtureSection data={data} onRefresh={handleRefreshAll} />
+          <AdminFixtureSection
+            data={data}
+            jugadores={jugadores}
+            onRefresh={handleRefreshAll}
+          />
         )}
       </main>
     </div>

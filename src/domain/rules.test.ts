@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateStandings } from './standings';
 import { buildSeedDataset } from './seedData';
+import { buildMatchSheetTeamData } from './matchSheet';
 import {
   checkRosterDniConflict,
   deriveJugadorIdFromDni,
@@ -430,4 +431,82 @@ test('selectDefaultTournament prefers most recent en_curso tournament', () => {
     },
   ];
   assert.equal(selectDefaultTournament(torneos)?.id, 't3');
+});
+
+test('Match Sheet builder: orders by dorsal, filters disabled players, counts CONF informatively, and guards DNI visibility', () => {
+  const seed = buildSeedDataset();
+  const regatasInsId = 'cat_verano_2027_primera__eq_regatas';
+  const regatasEquipo = seed.equipos.find((e) => e.id === 'eq_regatas')!;
+  const dniByJugadorId = new Map(seed.jugadores.map((j) => [j.id, j.dni]));
+
+  // Add an extra disabled player + two extra CONF players to verify >3 CONF does not block
+  const augmentedPlanteles = [
+    ...seed.planteles,
+    {
+      id: 'cat_verano_2027_primera__jug_disabled_01',
+      inscripcion_equipo_id: regatasInsId,
+      categoria_id: 'cat_verano_2027_primera',
+      jugador_id: 'jug_00000000000000000001',
+      nombre_completo: 'Jugador Inhabilitado',
+      dorsal: 1,
+      es_confederado: true,
+      habilitado: false,
+    },
+    {
+      id: 'cat_verano_2027_primera__jug_conf_extra_01',
+      inscripcion_equipo_id: regatasInsId,
+      categoria_id: 'cat_verano_2027_primera',
+      jugador_id: 'jug_00000000000000000002',
+      nombre_completo: 'Conf Extra Uno',
+      dorsal: 2,
+      es_confederado: true,
+      habilitado: true,
+    },
+    {
+      id: 'cat_verano_2027_primera__jug_conf_extra_02',
+      inscripcion_equipo_id: regatasInsId,
+      categoria_id: 'cat_verano_2027_primera',
+      jugador_id: 'jug_00000000000000000003',
+      nombre_completo: 'Conf Extra Dos',
+      dorsal: 3,
+      es_confederado: true,
+      habilitado: true,
+    },
+  ];
+
+  // Admin / Own-team delegate view (canViewDni = true)
+  const visibleSheet = buildMatchSheetTeamData({
+    inscripcionId: regatasInsId,
+    equipo: regatasEquipo,
+    planteles: augmentedPlanteles,
+    canViewDni: true,
+    dniByJugadorId,
+  });
+
+  // Disabled player excluded, sorted strictly by dorsal ascending
+  assert.equal(visibleSheet.disabledCount, 1);
+  assert.deepEqual(
+    visibleSheet.players.map((p) => p.dorsal),
+    [2, 3, 4, 7, 9, 11, 15]
+  );
+  // Seed Regatas has 4 CONF + 2 added CONF = 6 CONF counted informatively without blocking
+  assert.equal(visibleSheet.confederadosCount, 6);
+  assert.equal(
+    visibleSheet.confSummaryText,
+    'Confederados en plantel: 6 — Máximo 3 en cancha'
+  );
+  // Seed players expose DNI when canViewDni is true
+  const p4 = visibleSheet.players.find((p) => p.dorsal === 4)!;
+  assert.equal(p4.dni, '38111222');
+
+  // Rival team viewed by delegate (canViewDni = false): NEVER exposes DNI even if map passed
+  const rivalSheet = buildMatchSheetTeamData({
+    inscripcionId: regatasInsId,
+    equipo: regatasEquipo,
+    planteles: augmentedPlanteles,
+    canViewDni: false,
+    dniByJugadorId,
+  });
+  assert.equal(rivalSheet.players.length, 7);
+  assert.ok(rivalSheet.players.every((p) => p.dni === null));
 });

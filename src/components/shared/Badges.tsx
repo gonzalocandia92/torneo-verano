@@ -7,7 +7,7 @@ import type { PartidoEstado, TorneoEstado } from '../../domain/types';
  */
 export const ConfBadge: React.FC = () => (
   <span
-    className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-bold uppercase tracking-wide leading-none whitespace-nowrap shrink-0"
+    className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-bold uppercase tracking-wide leading-none whitespace-nowrap shrink-0 print:border print:border-slate-900 print:bg-amber-100 print:text-slate-950"
     title="Jugador Confederado (máx. 3 simultáneos en cancha)"
   >
     CONF
