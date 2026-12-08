@@ -4,9 +4,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicPortal } from './components/public/PublicPortal';
 import { AdminLoginScreen } from './components/admin/AdminLoginScreen';
 import { AdminPanel } from './components/admin/AdminPanel';
+import { DelegatePortal } from './components/delegate/DelegatePortal';
 import type { PublicTournamentSnapshot } from './domain/types';
 import { buildSeedDataset } from './domain/seedData';
 import { fetchPublicSnapshot } from './services/tournamentService';
+
+type AppRoute = 'public' | 'admin' | 'delegado';
 
 const EMPTY_SNAPSHOT: PublicTournamentSnapshot = {
   torneos: [],
@@ -18,8 +21,11 @@ const EMPTY_SNAPSHOT: PublicTournamentSnapshot = {
   partidos: [],
 };
 
-function isAdminPath(): boolean {
-  return window.location.pathname.startsWith('/admin');
+function getRouteFromPath(): AppRoute {
+  const path = window.location.pathname;
+  if (path.startsWith('/admin')) return 'admin';
+  if (path.startsWith('/delegado')) return 'delegado';
+  return 'public';
 }
 
 function hasPreviewParam(): boolean {
@@ -28,10 +34,8 @@ function hasPreviewParam(): boolean {
 }
 
 const AppShell: React.FC = () => {
-  const { isAdmin, authReady } = useAuth();
-  const [route, setRoute] = useState<'public' | 'admin'>(() =>
-    isAdminPath() ? 'admin' : 'public'
-  );
+  const { isAdmin, isDelegate, authReady } = useAuth();
+  const [route, setRoute] = useState<AppRoute>(() => getRouteFromPath());
   const [liveData, setLiveData] = useState<PublicTournamentSnapshot>(EMPTY_SNAPSHOT);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -60,19 +64,30 @@ const AppShell: React.FC = () => {
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(isAdminPath() ? 'admin' : 'public');
+      setRoute(getRouteFromPath());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const navigateTo = (target: 'public' | 'admin') => {
+  const navigateTo = useCallback((target: AppRoute) => {
     setRoute(target);
-    const nextPath = target === 'admin' ? '/admin' : '/';
+    const nextPath = target === 'admin' ? '/admin' : target === 'delegado' ? '/delegado' : '/';
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
-  };
+  }, []);
+
+  // Automatically direct authenticated delegates signing in via /admin to /delegado,
+  // and admins signing in via /delegado to /admin.
+  useEffect(() => {
+    if (!authReady) return;
+    if (route === 'admin' && isDelegate && !isAdmin) {
+      navigateTo('delegado');
+    } else if (route === 'delegado' && isAdmin) {
+      navigateTo('admin');
+    }
+  }, [authReady, route, isAdmin, isDelegate, navigateTo]);
 
   const previewData = useMemo<PublicTournamentSnapshot>(() => {
     const seed = buildSeedDataset();
@@ -92,10 +107,23 @@ const AppShell: React.FC = () => {
 
   if (route === 'admin') {
     if (!authReady || !isAdmin) {
-      return <AdminLoginScreen onBackToPublic={() => navigateTo('public')} />;
+      return <AdminLoginScreen context="admin" onBackToPublic={() => navigateTo('public')} />;
     }
     return (
       <AdminPanel
+        data={liveData}
+        onRefreshPublic={loadPublicData}
+        onExitToPublic={() => navigateTo('public')}
+      />
+    );
+  }
+
+  if (route === 'delegado') {
+    if (!authReady || !isDelegate) {
+      return <AdminLoginScreen context="delegado" onBackToPublic={() => navigateTo('public')} />;
+    }
+    return (
+      <DelegatePortal
         data={liveData}
         onRefreshPublic={loadPublicData}
         onExitToPublic={() => navigateTo('public')}
@@ -110,7 +138,9 @@ const AppShell: React.FC = () => {
       error={error}
       isPreviewMode={isShowingPreview}
       isAdmin={isAdmin}
+      isDelegate={isDelegate}
       onEnterAdmin={() => navigateTo('admin')}
+      onEnterDelegate={() => navigateTo('delegado')}
       onEnablePreview={() => setPreviewEnabled(true)}
       onExitPreview={() => setPreviewEnabled(false)}
       onRetry={() => void loadPublicData()}

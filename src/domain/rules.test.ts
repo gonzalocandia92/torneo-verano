@@ -4,15 +4,18 @@ import { calculateStandings } from './standings';
 import { buildSeedDataset } from './seedData';
 import {
   checkRosterDniConflict,
+  deriveJugadorIdFromDni,
   formatNombreCompleto,
   formatParciales,
   getSuggestedWoScore,
+  isRosterDeadlinePassed,
   isSafeHttpUrl,
   isValidDni,
   isValidDorsal,
+  isValidEmailKey,
   isValidJugadorId,
-  makeJugadorIdFromDni,
   normalizeDni,
+  normalizeEmailKey,
   selectDefaultTournament,
   slugify,
   validateMatchResult,
@@ -276,10 +279,10 @@ test('Basketball match validation blocks ties on finalizado and enforces W.O. sc
   assert.equal(getSuggestedWoScore('finalizado'), null);
 });
 
-test('DNI privacy: public planteles never contain raw DNI digits in IDs or serialized fields', () => {
+test('DNI privacy: PBKDF2-HMAC-SHA256 IDs match seed data and public planteles never expose raw DNI', async () => {
   const seed = buildSeedDataset();
-  const idA = makeJugadorIdFromDni('38.111.222');
-  const idB = makeJugadorIdFromDni('38111222');
+  const idA = await deriveJugadorIdFromDni('38.111.222');
+  const idB = await deriveJugadorIdFromDni('38111222');
 
   assert.equal(idA, idB);
   assert.equal(isValidJugadorId(idA), true);
@@ -288,6 +291,11 @@ test('DNI privacy: public planteles never contain raw DNI digits in IDs or seria
   const serializedPublicPlanteles = JSON.stringify(seed.planteles);
   for (const j of seed.jugadores) {
     assert.equal(isValidJugadorId(j.id), true);
+    assert.equal(
+      await deriveJugadorIdFromDni(j.dni),
+      j.id,
+      `Seed jugador ${j.dni} must match PBKDF2-HMAC-SHA256 derivation`
+    );
     assert.equal(
       serializedPublicPlanteles.includes(j.dni),
       false,
@@ -307,7 +315,8 @@ test('DNI privacy: public planteles never contain raw DNI digits in IDs or seria
     }
   }
 
-  // Every public roster entry exposes only public fields including nombre_completo
+  // Private mirror matches every public roster entry 1-to-1
+  assert.equal(seed.plantelesPrivado.length, seed.planteles.length);
   for (const p of seed.planteles) {
     assert.deepEqual(Object.keys(p).sort(), [
       'categoria_id',
@@ -319,10 +328,14 @@ test('DNI privacy: public planteles never contain raw DNI digits in IDs or seria
       'jugador_id',
       'nombre_completo',
     ]);
+    const priv = seed.plantelesPrivado.find((x) => x.id === p.id);
+    assert.ok(priv, `Missing plantelesPrivado mirror for ${p.id}`);
+    assert.equal(priv.inscripcion_equipo_id, p.inscripcion_equipo_id);
+    assert.equal(priv.jugador_id, p.jugador_id);
   }
 });
 
-test('DNI normalization, roster conflict detection, URL safety, and helpers', () => {
+test('DNI normalization, roster conflict detection, email keys, deadline, and URL safety', async () => {
   assert.equal(normalizeDni('38.111.222'), '38111222');
   assert.equal(isValidDni('38111222'), true);
   assert.equal(isValidDni('123'), false);
@@ -331,6 +344,18 @@ test('DNI normalization, roster conflict detection, URL safety, and helpers', ()
   assert.equal(isValidDorsal(100), false);
   assert.equal(slugify('Torneo de Verano 2027!'), 'torneo-de-verano-2027');
   assert.equal(formatNombreCompleto('  Lucas ', ' Fernández  '), 'Lucas Fernández');
+
+  // Delegate invitation email keys
+  assert.equal(normalizeEmailKey('  Delegado.Club@Gmail.COM '), 'delegado.club@gmail.com');
+  assert.equal(isValidEmailKey('delegado.club+1@gmail.com'), true);
+  assert.equal(isValidEmailKey('not-an-email'), false);
+  assert.equal(isValidEmailKey('UPPER@gmail.com'), false);
+
+  // Roster deadline comparison
+  const refNow = new Date('2027-01-15T12:00:00.000Z');
+  assert.equal(isRosterDeadlinePassed(null, refNow), false);
+  assert.equal(isRosterDeadlinePassed('2027-01-20T23:59:00.000Z', refNow), false);
+  assert.equal(isRosterDeadlinePassed('2027-01-10T23:59:00.000Z', refNow), true);
 
   // Safe URL validation blocks XSS schemes
   assert.equal(isSafeHttpUrl(null), true);
@@ -341,7 +366,7 @@ test('DNI normalization, roster conflict detection, URL safety, and helpers', ()
   assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
 
   const seed = buildSeedDataset();
-  const conflict = checkRosterDniConflict(
+  const conflict = await checkRosterDniConflict(
     seed.planteles,
     '38.111.222',
     'cat_verano_2027_primera__eq_hindu'
@@ -349,7 +374,7 @@ test('DNI normalization, roster conflict detection, URL safety, and helpers', ()
   assert.ok(conflict !== null);
   assert.equal(conflict.inscripcion_equipo_id, 'cat_verano_2027_primera__eq_regatas');
 
-  const sameTeam = checkRosterDniConflict(
+  const sameTeam = await checkRosterDniConflict(
     seed.planteles,
     '38111222',
     'cat_verano_2027_primera__eq_regatas'

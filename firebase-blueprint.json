@@ -34,8 +34,8 @@
         },
         "fecha_limite_lista": {
           "type": "string",
-          "maxLength": 40,
-          "description": "Timestamp opcional para Fase 2 (nullable)"
+          "format": "date-time",
+          "description": "Firestore Timestamp tope para edición de planteles por delegados (nullable)"
         },
         "estado": {
           "type": "string",
@@ -370,6 +370,102 @@
       },
       "required": ["email", "nombre", "rol", "activo"]
     },
+    "PlantelJugadorPrivado": {
+      "title": "PlantelJugadorPrivado",
+      "description": "Espejo privado de datos personales por equipo (lectura solo Admin o delegado activo del equipo_id).",
+      "type": "object",
+      "properties": {
+        "inscripcion_equipo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoria_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "equipo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jugador_id": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 24,
+          "pattern": "^jug_[a-f0-9]{20}$"
+        },
+        "dni": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[0-9]{6,12}$"
+        },
+        "nombre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "apellido": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fecha_nacimiento": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "telefono": {
+          "type": "string",
+          "maxLength": 30
+        }
+      },
+      "required": [
+        "inscripcion_equipo_id",
+        "categoria_id",
+        "equipo_id",
+        "jugador_id",
+        "dni",
+        "nombre",
+        "apellido",
+        "fecha_nacimiento"
+      ]
+    },
+    "InvitacionDelegado": {
+      "title": "InvitacionDelegado",
+      "description": "Invitación controlada por Admin para habilitar primer login de delegado sin conocer su UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 180,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "equipo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activo": {
+          "type": "boolean"
+        },
+        "creado_por": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["email", "equipo_id", "activo", "creado_por"]
+    },
     "SystemBootstrap": {
       "title": "SystemBootstrap",
       "description": "Documento centinela para registrar al primer administrador inicial una única vez.",
@@ -407,7 +503,7 @@
     },
     "/jugadores/{jugadorId}": {
       "schema": { "$ref": "#/entities/Jugador" },
-      "description": "Padrón global de jugadores indexado por DNI (PII: lectura y escritura solo Admin)."
+      "description": "Padrón global de jugadores indexado por ID opaco PBKDF2-HMAC-SHA256 (lectura solo Admin; delegados solo create en alta)."
     },
     "/inscripciones_equipos/{inscripcionId}": {
       "schema": { "$ref": "#/entities/InscripcionEquipo" },
@@ -415,15 +511,23 @@
     },
     "/planteles_jugadores/{plantelId}": {
       "schema": { "$ref": "#/entities/PlantelJugador" },
-      "description": "Planteles públicos sin PII con ID compuesto categoria_id__jugador_id (lectura pública, escritura Admin)."
+      "description": "Planteles públicos sin PII con ID compuesto categoria_id__jugador_id (lectura pública, escritura Admin o Delegado de su equipo antes de fecha_limite_lista)."
+    },
+    "/planteles_privado/{plantelId}": {
+      "schema": { "$ref": "#/entities/PlantelJugadorPrivado" },
+      "description": "Datos personales de plantel acotados por equipo_id (lectura/escritura Admin o Delegado activo de ese equipo antes de fecha_limite_lista)."
     },
     "/partidos/{partidoId}": {
       "schema": { "$ref": "#/entities/Partido" },
       "description": "Fixture y resultados por categoría/zona (lectura pública, escritura Admin)."
     },
+    "/invitaciones_delegados/{inviteId}": {
+      "schema": { "$ref": "#/entities/InvitacionDelegado" },
+      "description": "Invitaciones de delegados indexadas por email en minúsculas (escritura y listado solo Admin; lectura puntual solo Admin o propio email verificado)."
+    },
     "/perfiles_usuario/{uid}": {
       "schema": { "$ref": "#/entities/PerfilUsuario" },
-      "description": "Perfiles RBAC de usuarios (lectura dueño o Admin, escritura controlada)."
+      "description": "Perfiles RBAC de usuarios (lectura dueño o Admin, alta controlada por bootstrap o invitación activa)."
     },
     "/system_config/{docId}": {
       "schema": { "$ref": "#/entities/SystemBootstrap" },

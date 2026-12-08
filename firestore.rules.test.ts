@@ -1,7 +1,6 @@
 /**
- * Security Rules Verification Suite (Audited Phase 1 Rules)
- * Run via:
- *   npx --yes tsx --test firestore.rules.test.ts
+ * Static Security Rules Verification Suite (Phase 1 + Phase 2 Paso 1)
+ * Run via: npm test
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,8 +15,8 @@ test('Global default-deny safety net is present', () => {
 test('isAdmin strictly validates perfiles_usuario (rol == admin && activo == true) with zero bypass', () => {
   const isAdminBlock =
     rulesSource.match(/function isAdmin\(\)\s*\{[\s\S]*?\n    \}/)?.[0] ?? '';
-  assert.ok(isAdminBlock.includes("data.rol == 'admin'"));
-  assert.ok(isAdminBlock.includes('data.activo == true'));
+  assert.ok(isAdminBlock.includes("rol == 'admin'"));
+  assert.ok(isAdminBlock.includes('activo == true'));
   assert.equal(
     isAdminBlock.includes('isBootstrap'),
     false,
@@ -34,15 +33,36 @@ test('Bootstrap creation is strictly restricted to allowlisted verified email', 
   const perfilesBlock =
     rulesSource.match(/match \/perfiles_usuario\/\{uid\}[\s\S]*?\n    \}/)?.[0] ?? '';
   assert.ok(perfilesBlock.includes('isBootstrapEmail()'));
+  assert.ok(perfilesBlock.includes('hasActiveDelegateInvite()'));
   assert.ok(perfilesBlock.includes('allow list: if isAdmin();'));
 });
 
-test('PII collection jugadores is Admin-only and keyed by opaque hashed jugadorId', () => {
+test('PII collection jugadores never allows reads by public or delegates', () => {
   const jugadoresBlock =
     rulesSource.match(/match \/jugadores\/\{jugadorId\}[\s\S]*?\n    \}/)?.[0] ?? '';
   assert.ok(jugadoresBlock.includes('allow get: if isValidJugadorId(jugadorId) && isAdmin();'));
   assert.ok(jugadoresBlock.includes('allow list: if isAdmin();'));
   assert.equal(jugadoresBlock.includes('if true'), false);
+});
+
+test('Team-scoped planteles_privado restricts delegate reads/writes strictly to myEquipoId()', () => {
+  const privBlock =
+    rulesSource.match(/match \/planteles_privado\/\{plantelId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(privBlock.includes('existing().equipo_id == myEquipoId()'));
+  assert.ok(privBlock.includes('resource.data.equipo_id == myEquipoId()'));
+  assert.ok(privBlock.includes('isBeforeRosterDeadline'));
+});
+
+test('invitaciones_delegados restricts writes and listing to Admin only', () => {
+  const invBlock =
+    rulesSource.match(/match \/invitaciones_delegados\/\{inviteId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(invBlock.includes('allow list: if isAdmin();'));
+  assert.ok(invBlock.includes('isValidInvitacionDelegado(incoming(), inviteId) && isAdmin()'));
+});
+
+test('fecha_limite_lista is validated as Timestamp and compared with request.time', () => {
+  assert.ok(rulesSource.includes("isOptionalTimestamp(data, 'fecha_limite_lista')"));
+  assert.ok(rulesSource.includes('request.time <= torneoForCategoria(categoriaId).fecha_limite_lista'));
 });
 
 test('Public planteles_jugadores enforces opaque jugadorId, non-PII nombre_completo only, and immutable team assignment', () => {

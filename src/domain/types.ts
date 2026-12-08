@@ -86,6 +86,24 @@ export interface PlantelJugador {
   habilitado: boolean;
 }
 
+/**
+ * Private roster mirror scoped by `equipo_id`.
+ * Allows active delegates to read personal data (nombre, apellido, DNI) ONLY for
+ * players in their own team without ever granting read access to `jugadores`.
+ */
+export interface PlantelJugadorPrivado {
+  id: string; // Same composite key `${categoria_id}__${jugador_id}`
+  inscripcion_equipo_id: string;
+  categoria_id: string;
+  equipo_id: string;
+  jugador_id: string; // Opaque `jug_<20-hex>`
+  dni: string;
+  nombre: string;
+  apellido: string;
+  fecha_nacimiento: string;
+  telefono: string | null;
+}
+
 export interface Partido {
   id: string;
   categoria_id: string;
@@ -115,6 +133,14 @@ export interface PerfilUsuario {
   rol: UsuarioRol;
   equipo_id: string | null;
   activo: boolean;
+}
+
+export interface InvitacionDelegado {
+  id: string; // Normalized lowercase email
+  email: string;
+  equipo_id: string;
+  activo: boolean;
+  creado_por: string; // Admin UID
 }
 
 export interface StandingRow {

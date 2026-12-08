@@ -5,6 +5,7 @@ import type {
   Jugador,
   Partido,
   PlantelJugador,
+  PlantelJugadorPrivado,
   PublicTournamentSnapshot,
   Torneo,
   Zona,
@@ -12,12 +13,29 @@ import type {
 import {
   formatNombreCompleto,
   makeInscripcionId,
-  makeJugadorIdFromDni,
   makePlantelId,
 } from './validation';
 
+/**
+ * Precomputed PBKDF2-HMAC-SHA256 (100,000 iterations, salt `ligabase:dni:pbkdf2:v2`)
+ * digests for the 9 SEED_DATA DNIs so `buildSeedDataset()` stays synchronous in React
+ * preview mode while matching `deriveJugadorIdFromDni()` bit-for-bit (asserted in tests).
+ */
+const SEED_PBKDF2_JUGADOR_IDS: Record<string, string> = {
+  '38111222': 'jug_d8ab8e2842838ce9ca81',
+  '39222333': 'jug_f51e5504b94a38af06ff',
+  '40333444': 'jug_5bd25ac537073407ee27',
+  '41444555': 'jug_5b81885fd6b5470987bc',
+  '42555666': 'jug_5655a82a81e0edddd1c5',
+  '37666777': 'jug_e88e6f5358bc157bdfa7',
+  '43777888': 'jug_a3d955c47c27d0f666f7',
+  '44888999': 'jug_3ac6d0ff34dea356b2cd',
+  '45999000': 'jug_2132188c477d593181ba',
+};
+
 export interface SeedDataset extends PublicTournamentSnapshot {
   jugadores: Jugador[];
+  plantelesPrivado: PlantelJugadorPrivado[];
 }
 
 export function buildSeedDataset(): SeedDataset {
@@ -201,7 +219,7 @@ export function buildSeedDataset(): SeedDataset {
   ];
 
   const jugadores: Jugador[] = rawPlayers.map((p) => ({
-    id: makeJugadorIdFromDni(p.dni),
+    id: SEED_PBKDF2_JUGADOR_IDS[p.dni],
     dni: p.dni,
     nombre: p.nombre,
     apellido: p.apellido,
@@ -210,7 +228,7 @@ export function buildSeedDataset(): SeedDataset {
   }));
 
   const planteles: PlantelJugador[] = rawPlayers.map((p) => {
-    const jugadorId = makeJugadorIdFromDni(p.dni);
+    const jugadorId = SEED_PBKDF2_JUGADOR_IDS[p.dni];
     return {
       id: makePlantelId(categoriaId, jugadorId),
       inscripcion_equipo_id: makeInscripcionId(categoriaId, p.equipo_id),
@@ -220,6 +238,22 @@ export function buildSeedDataset(): SeedDataset {
       dorsal: p.dorsal,
       es_confederado: p.es_confederado,
       habilitado: true,
+    };
+  });
+
+  const plantelesPrivado: PlantelJugadorPrivado[] = rawPlayers.map((p) => {
+    const jugadorId = SEED_PBKDF2_JUGADOR_IDS[p.dni];
+    return {
+      id: makePlantelId(categoriaId, jugadorId),
+      inscripcion_equipo_id: makeInscripcionId(categoriaId, p.equipo_id),
+      categoria_id: categoriaId,
+      equipo_id: p.equipo_id,
+      jugador_id: jugadorId,
+      dni: p.dni,
+      nombre: p.nombre,
+      apellido: p.apellido,
+      fecha_nacimiento: p.fecha_nacimiento,
+      telefono: p.telefono,
     };
   });
 
@@ -324,6 +358,7 @@ export function buildSeedDataset(): SeedDataset {
     inscripciones,
     jugadores,
     planteles,
+    plantelesPrivado,
     partidos,
   };
 }

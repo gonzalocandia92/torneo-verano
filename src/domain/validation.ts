@@ -5,9 +5,19 @@ import type {
   Torneo,
   TorneoEstado,
 } from './types';
-import { isValidJugadorId, makeJugadorIdFromDni } from './hash';
+import {
+  deriveJugadorIdFromDni,
+  isValidEmailKey,
+  isValidJugadorId,
+  normalizeEmailKey,
+} from './hash';
 
-export { isValidJugadorId, makeJugadorIdFromDni };
+export {
+  deriveJugadorIdFromDni,
+  isValidEmailKey,
+  isValidJugadorId,
+  normalizeEmailKey,
+};
 
 export function normalizeDni(raw: string): string {
   return raw.replace(/\D/g, '');
@@ -153,16 +163,65 @@ export function validateMatchResult(input: MatchResultInput): ValidationResult {
   return { valid: true };
 }
 
-export function checkRosterDniConflict(
+export function checkRosterConflictByJugadorId(
   plantelesInCategory: PlantelJugador[],
-  jugadorDni: string,
+  jugadorId: string,
   targetInscripcionId: string
 ): PlantelJugador | null {
-  const jugadorId = makeJugadorIdFromDni(jugadorDni);
   const existing = plantelesInCategory.find((p) => p.jugador_id === jugadorId);
   if (!existing) return null;
   if (existing.inscripcion_equipo_id === targetInscripcionId) return null;
   return existing;
+}
+
+export async function checkRosterDniConflict(
+  plantelesInCategory: PlantelJugador[],
+  jugadorDni: string,
+  targetInscripcionId: string
+): Promise<PlantelJugador | null> {
+  const jugadorId = await deriveJugadorIdFromDni(jugadorDni);
+  return checkRosterConflictByJugadorId(plantelesInCategory, jugadorId, targetInscripcionId);
+}
+
+export function isRosterDeadlinePassed(
+  fechaLimiteLista: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!fechaLimiteLista) return false;
+  const deadline = new Date(fechaLimiteLista);
+  if (Number.isNaN(deadline.getTime())) return false;
+  return now.getTime() > deadline.getTime();
+}
+
+export function formatDeadlineDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+export function toDatetimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+}
+
+export function fromDatetimeLocalValue(localValue: string): string | null {
+  const trimmed = localValue.trim();
+  if (!trimmed) return null;
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
 }
 
 const ESTADO_PRIORITY: Record<TorneoEstado, number> = {

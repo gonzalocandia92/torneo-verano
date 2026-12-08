@@ -4,10 +4,17 @@ import { useAuth } from '../../context/AuthContext';
 
 interface AdminLoginScreenProps {
   onBackToPublic: () => void;
+  context?: 'admin' | 'delegado';
 }
 
-export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({ onBackToPublic }) => {
-  const { user, authReady, isAdmin, authError, loginWithGoogle, logout } = useAuth();
+export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({
+  onBackToPublic,
+  context = 'admin',
+}) => {
+  const { user, profile, authReady, isAdmin, isDelegate, authError, loginWithGoogle, logout } =
+    useAuth();
+
+  const isInactiveProfile = Boolean(profile && !profile.activo);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
@@ -40,10 +47,12 @@ export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({ onBackToPubl
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <h1 className="text-3xl font-bold text-slate-950 tracking-tight">
-                Panel de Administración
+                {context === 'delegado' ? 'Portal de Delegado' : 'Acceso de Gestión'}
               </h1>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Iniciá sesión con tu cuenta de Google autorizada para gestionar torneos, categorías, planteles por DNI, fixture y resultados.
+                {context === 'delegado'
+                  ? 'Iniciá sesión con la cuenta de Google invitada por la organización para administrar la Lista de Buena Fe de tu equipo.'
+                  : 'Iniciá sesión con tu cuenta de Google autorizada como Administrador o como Delegado invitado de tu club.'}
               </p>
             </div>
 
@@ -66,20 +75,28 @@ export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({ onBackToPubl
             </button>
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Acceso exclusivo para cuentas con perfil administrador activo (o el correo inicial autorizado para bootstrap). Cualquier otra cuenta será rechazada automáticamente.
+              Si sos delegado, pedile al administrador que dé de alta tu correo de Google antes de ingresar. Al iniciar sesión por primera vez, tu perfil quedará vinculado automáticamente a tu equipo.
             </p>
           </div>
-        ) : !isAdmin ? (
+        ) : !isAdmin && !isDelegate ? (
           <div className="space-y-5">
             <div className="w-11 h-11 rounded-xl bg-red-50 text-red-600 flex items-center justify-center">
               <ShieldAlert className="w-6 h-6" />
             </div>
             <div className="space-y-1.5">
               <h1 className="text-2xl font-bold text-slate-950 tracking-tight">
-                Acceso restringido
+                {isInactiveProfile ? 'Cuenta desactivada' : 'Acceso restringido'}
               </h1>
               <p className="text-sm text-slate-600 leading-relaxed">
-                La cuenta <strong className="text-slate-900">{user.email}</strong> no tiene permisos de administrador activos.
+                {isInactiveProfile ? (
+                  <>
+                    El acceso de <strong className="text-slate-900">{user.email}</strong> se encuentra desactivado por la organización.
+                  </>
+                ) : (
+                  <>
+                    La cuenta <strong className="text-slate-900">{user.email}</strong> no tiene permisos de administrador ni una invitación activa de delegado.
+                  </>
+                )}
               </p>
             </div>
 

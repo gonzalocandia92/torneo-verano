@@ -9,6 +9,7 @@ interface AuthContextValue {
   profile: PerfilUsuario | null;
   authReady: boolean;
   isAdmin: boolean;
+  isDelegate: boolean;
   authError: string | null;
   loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
@@ -38,7 +39,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err) {
         console.error('Error al cargar perfil de usuario:', err);
         setProfile(null);
-        setAuthError('No pudimos verificar tus permisos de administrador. Intentá nuevamente.');
+        setAuthError('No pudimos verificar tus permisos de acceso. Intentá nuevamente.');
       } finally {
         setAuthReady(true);
       }
@@ -67,6 +68,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const isAdmin = Boolean(profile && profile.rol === 'admin' && profile.activo);
+  const isDelegate = Boolean(
+    profile && profile.rol === 'delegado' && profile.activo && profile.equipo_id
+  );
 
   return (
     <AuthContext.Provider
@@ -75,6 +79,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile,
         authReady,
         isAdmin,
+        isDelegate,
         authError,
         loginWithGoogle,
         logout,

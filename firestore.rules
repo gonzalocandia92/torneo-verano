@@ -34,6 +34,11 @@ service cloud.firestore {
       return id is string && id.size() == 24 && id.matches('^jug_[a-f0-9]{20}$');
     }
 
+    function isValidEmailKey(id) {
+      return id is string && id.size() >= 5 && id.size() <= 180
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function isValidDni(dni) {
       return dni is string && dni.size() >= 6 && dni.size() <= 12 && dni.matches('^[0-9]{6,12}$');
     }
@@ -52,6 +57,10 @@ service cloud.firestore {
 
     function isOptionalString(data, key, maxLen) {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp;
     }
 
     function isOptionalHttpUrl(data, key, maxLen) {
@@ -74,12 +83,68 @@ service cloud.firestore {
       return isVerified() && request.auth.token.email in ['gonzaloismael.cg@gmail.com'];
     }
 
+    function userProfile() {
+      return get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data;
+    }
+
     // Strict RBAC check: every admin read/write MUST come from an active admin profile in perfiles_usuario.
     function isAdmin() {
       return isVerified()
         && exists(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid))
-        && get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data.rol == 'admin'
-        && get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data.activo == true;
+        && userProfile().rol == 'admin'
+        && userProfile().activo == true;
+    }
+
+    // Strict RBAC check for active team delegates assigned to a specific equipo_id.
+    function isActiveDelegate() {
+      return isVerified()
+        && exists(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid))
+        && userProfile().rol == 'delegado'
+        && userProfile().activo == true
+        && 'equipo_id' in userProfile()
+        && isValidId(userProfile().equipo_id);
+    }
+
+    function myEquipoId() {
+      return userProfile().equipo_id;
+    }
+
+    function isMyInscripcion(inscripcionId, categoriaId) {
+      return exists(/databases/$(database)/documents/inscripciones_equipos/$(inscripcionId))
+        && get(/databases/$(database)/documents/inscripciones_equipos/$(inscripcionId)).data.equipo_id == myEquipoId()
+        && get(/databases/$(database)/documents/inscripciones_equipos/$(inscripcionId)).data.categoria_id == categoriaId
+        && get(/databases/$(database)/documents/inscripciones_equipos/$(inscripcionId)).data.estado != 'baja';
+    }
+
+    function torneoForCategoria(categoriaId) {
+      return get(/databases/$(database)/documents/torneos/$(
+        get(/databases/$(database)/documents/categorias/$(categoriaId)).data.torneo_id
+      )).data;
+    }
+
+    // Enforces torneos.fecha_limite_lista (Timestamp) against server request.time for delegates.
+    function isBeforeRosterDeadline(categoriaId) {
+      return exists(/databases/$(database)/documents/categorias/$(categoriaId))
+        && exists(/databases/$(database)/documents/torneos/$(
+             get(/databases/$(database)/documents/categorias/$(categoriaId)).data.torneo_id
+           ))
+        && (
+          !('fecha_limite_lista' in torneoForCategoria(categoriaId))
+          || torneoForCategoria(categoriaId).fecha_limite_lista == null
+          || request.time <= torneoForCategoria(categoriaId).fecha_limite_lista
+        );
+    }
+
+    function hasActiveDelegateInvite() {
+      return isVerified()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/invitaciones_delegados/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/invitaciones_delegados/$(request.auth.token.email.lower())).data.activo == true
+        && get(/databases/$(database)/documents/invitaciones_delegados/$(request.auth.token.email.lower())).data.email == request.auth.token.email.lower();
+    }
+
+    function delegateInviteEquipoId() {
+      return get(/databases/$(database)/documents/invitaciones_delegados/$(request.auth.token.email.lower())).data.equipo_id;
     }
 
     // -------------------------------------------------------------------------
@@ -98,7 +163,7 @@ service cloud.firestore {
         && isValidSlug(data.slug)
         && isValidDate(data.fecha_inicio)
         && isValidDate(data.fecha_fin)
-        && isOptionalString(data, 'fecha_limite_lista', 40)
+        && isOptionalTimestamp(data, 'fecha_limite_lista')
         && data.estado in ['borrador', 'inscripcion', 'en_curso', 'finalizado']
         && data.pts_victoria is int && data.pts_victoria >= 0 && data.pts_victoria <= 10
         && data.pts_derrota is int && data.pts_derrota >= 0 && data.pts_derrota <= 10
@@ -152,7 +217,7 @@ service cloud.firestore {
     }
 
     // Public roster document: strictly non-PII fields only.
-    // Uses opaque hashed jugador_id (`jug_<20-hex>`) so raw DNI never enters public payloads.
+    // Uses opaque derived jugador_id (`jug_<20-hex>`) so raw DNI never enters public payloads.
     function isValidPlantelJugador(data, plantelId) {
       return data.keys().hasAll([
           'inscripcion_equipo_id', 'categoria_id', 'jugador_id',
@@ -170,6 +235,28 @@ service cloud.firestore {
         && data.dorsal is int && data.dorsal >= 0 && data.dorsal <= 99
         && data.es_confederado is bool
         && data.habilitado is bool;
+    }
+
+    // Private team-scoped roster mirror: readable ONLY by Admin or the active delegate of `equipo_id`.
+    function isValidPlantelPrivado(data, plantelId) {
+      return data.keys().hasAll([
+          'inscripcion_equipo_id', 'categoria_id', 'equipo_id',
+          'jugador_id', 'dni', 'nombre', 'apellido', 'fecha_nacimiento'
+        ])
+        && data.keys().hasOnly([
+          'inscripcion_equipo_id', 'categoria_id', 'equipo_id',
+          'jugador_id', 'dni', 'nombre', 'apellido', 'fecha_nacimiento', 'telefono'
+        ])
+        && isValidId(data.inscripcion_equipo_id)
+        && isValidId(data.categoria_id)
+        && isValidId(data.equipo_id)
+        && isValidJugadorId(data.jugador_id)
+        && plantelId == (data.categoria_id + '__' + data.jugador_id)
+        && isValidDni(data.dni)
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 80
+        && data.apellido is string && data.apellido.size() >= 1 && data.apellido.size() <= 80
+        && isValidDate(data.fecha_nacimiento)
+        && isOptionalString(data, 'telefono', 30);
     }
 
     function isValidParciales(parciales) {
@@ -247,6 +334,16 @@ service cloud.firestore {
         && data.activo is bool;
     }
 
+    function isValidInvitacionDelegado(data, inviteId) {
+      return data.keys().hasAll(['email', 'equipo_id', 'activo', 'creado_por'])
+        && data.keys().hasOnly(['email', 'equipo_id', 'activo', 'creado_por'])
+        && isValidEmailKey(inviteId)
+        && data.email == inviteId
+        && isValidId(data.equipo_id)
+        && data.activo is bool
+        && isValidId(data.creado_por);
+    }
+
     function isValidBootstrap(data) {
       return data.keys().hasAll(['firstAdminUid', 'initialized'])
         && data.keys().hasOnly(['firstAdminUid', 'initialized'])
@@ -255,7 +352,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Public Read + Admin Write Tournament Collections
+    // Public Read + Admin (and scoped Delegate) Write Tournament Collections
     // -------------------------------------------------------------------------
     match /torneos/{torneoId} {
       allow get: if isValidId(torneoId);
@@ -327,22 +424,54 @@ service cloud.firestore {
       allow get: if isValidId(plantelId);
       allow list: if true;
       allow create: if isVerified() && isValidId(plantelId)
-        && isValidPlantelJugador(incoming(), plantelId) && isAdmin()
-        && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id))
-            || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id)))
-        && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
-            || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
+        && isValidPlantelJugador(incoming(), plantelId)
         && (exists(/databases/$(database)/documents/jugadores/$(incoming().jugador_id))
-            || existsAfter(/databases/$(database)/documents/jugadores/$(incoming().jugador_id)));
+            || existsAfter(/databases/$(database)/documents/jugadores/$(incoming().jugador_id)))
+        && (
+          (
+            isAdmin()
+            && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id))
+                || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id)))
+            && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
+                || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
+          )
+          || (
+            isActiveDelegate()
+            && incoming().habilitado == true
+            && isMyInscripcion(incoming().inscripcion_equipo_id, incoming().categoria_id)
+            && isBeforeRosterDeadline(incoming().categoria_id)
+          )
+        );
       allow update: if isVerified() && isValidId(plantelId)
-        && isValidPlantelJugador(incoming(), plantelId) && isAdmin()
+        && isValidPlantelJugador(incoming(), plantelId)
         && incoming().categoria_id == existing().categoria_id
         && incoming().jugador_id == existing().jugador_id
         && incoming().inscripcion_equipo_id == existing().inscripcion_equipo_id
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'nombre_completo', 'dorsal', 'es_confederado', 'habilitado'
-        ]);
-      allow delete: if isVerified() && isValidId(plantelId) && isAdmin();
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'nombre_completo', 'dorsal', 'es_confederado', 'habilitado'
+            ])
+          )
+          || (
+            isActiveDelegate()
+            && incoming().habilitado == existing().habilitado
+            && isMyInscripcion(existing().inscripcion_equipo_id, existing().categoria_id)
+            && isBeforeRosterDeadline(existing().categoria_id)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'nombre_completo', 'dorsal', 'es_confederado'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(plantelId) && (
+        isAdmin()
+        || (
+          isActiveDelegate()
+          && isMyInscripcion(existing().inscripcion_equipo_id, existing().categoria_id)
+          && isBeforeRosterDeadline(existing().categoria_id)
+        )
+      );
     }
 
     match /partidos/{partidoId} {
@@ -368,18 +497,97 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Strict PII-Isolated Collections (Admin / Owner Only)
+    // Strict PII-Isolated Collections (Admin / Scoped Delegate / Owner Only)
     // -------------------------------------------------------------------------
     match /jugadores/{jugadorId} {
+      // Closed to public and delegates: delegates can NEVER read or search jugadores.
       allow get: if isValidJugadorId(jugadorId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isVerified() && isValidJugadorId(jugadorId) && isValidJugador(incoming()) && isAdmin();
+      // Delegates may only create a brand-new player atomically during roster enrollment;
+      // they cannot update or delete existing global player records.
+      allow create: if isVerified() && isValidJugadorId(jugadorId) && isValidJugador(incoming())
+        && (isAdmin() || isActiveDelegate());
       allow update: if isVerified() && isValidJugadorId(jugadorId) && isValidJugador(incoming()) && isAdmin()
         && incoming().dni == existing().dni
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'nombre', 'apellido', 'fecha_nacimiento', 'telefono'
         ]);
       allow delete: if isVerified() && isValidId(jugadorId) && isAdmin();
+    }
+
+    match /planteles_privado/{plantelId} {
+      // Delegates can ONLY read personal data (DNI, nombre, apellido) of their OWN equipo_id.
+      allow get: if isValidId(plantelId) && (
+        isAdmin()
+        || (isActiveDelegate() && existing().equipo_id == myEquipoId())
+      );
+      allow list: if isAdmin() || (
+        isActiveDelegate() && resource.data.equipo_id == myEquipoId()
+      );
+      allow create: if isVerified() && isValidId(plantelId)
+        && isValidPlantelPrivado(incoming(), plantelId)
+        && (exists(/databases/$(database)/documents/jugadores/$(incoming().jugador_id))
+            || existsAfter(/databases/$(database)/documents/jugadores/$(incoming().jugador_id)))
+        && (
+          (
+            isAdmin()
+            && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id))
+                || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id)))
+          )
+          || (
+            isActiveDelegate()
+            && incoming().equipo_id == myEquipoId()
+            && isMyInscripcion(incoming().inscripcion_equipo_id, incoming().categoria_id)
+            && isBeforeRosterDeadline(incoming().categoria_id)
+          )
+        );
+      allow update: if isVerified() && isValidId(plantelId)
+        && isValidPlantelPrivado(incoming(), plantelId)
+        && incoming().categoria_id == existing().categoria_id
+        && incoming().jugador_id == existing().jugador_id
+        && incoming().inscripcion_equipo_id == existing().inscripcion_equipo_id
+        && incoming().equipo_id == existing().equipo_id
+        && incoming().dni == existing().dni
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nombre', 'apellido', 'fecha_nacimiento', 'telefono'
+        ])
+        && (
+          isAdmin()
+          || (
+            isActiveDelegate()
+            && existing().equipo_id == myEquipoId()
+            && isMyInscripcion(existing().inscripcion_equipo_id, existing().categoria_id)
+            && isBeforeRosterDeadline(existing().categoria_id)
+          )
+        );
+      allow delete: if isVerified() && isValidId(plantelId) && (
+        isAdmin()
+        || (
+          isActiveDelegate()
+          && existing().equipo_id == myEquipoId()
+          && isMyInscripcion(existing().inscripcion_equipo_id, existing().categoria_id)
+          && isBeforeRosterDeadline(existing().categoria_id)
+        )
+      );
+    }
+
+    match /invitaciones_delegados/{inviteId} {
+      // Admin has full control; a verified user may only read their own email invite during first login.
+      allow get: if isValidEmailKey(inviteId) && (
+        isAdmin()
+        || (isVerified() && request.auth.token.email is string && request.auth.token.email.lower() == inviteId)
+      );
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidInvitacionDelegado(incoming(), inviteId) && isAdmin()
+        && incoming().creado_por == request.auth.uid
+        && (exists(/databases/$(database)/documents/equipos/$(incoming().equipo_id))
+            || existsAfter(/databases/$(database)/documents/equipos/$(incoming().equipo_id)));
+      allow update: if isVerified() && isValidInvitacionDelegado(incoming(), inviteId) && isAdmin()
+        && incoming().email == existing().email
+        && incoming().creado_por == existing().creado_por
+        && incoming().diff(existing()).affectedKeys().hasOnly(['equipo_id', 'activo'])
+        && exists(/databases/$(database)/documents/equipos/$(incoming().equipo_id));
+      allow delete: if isVerified() && isValidEmailKey(inviteId) && isAdmin();
     }
 
     match /perfiles_usuario/{uid} {
@@ -405,6 +613,14 @@ service cloud.firestore {
             )
           )
         )
+        || (
+          hasActiveDelegateInvite()
+          && request.auth.uid == uid
+          && incoming().email == request.auth.token.email.lower()
+          && incoming().rol == 'delegado'
+          && incoming().activo == true
+          && incoming().equipo_id == delegateInviteEquipoId()
+        )
       );
       allow update: if isVerified() && isValidId(uid) && isValidPerfilUsuario(incoming()) && (
         (
@@ -417,6 +633,7 @@ service cloud.firestore {
           && incoming().email == existing().email
           && incoming().rol == existing().rol
           && incoming().activo == existing().activo
+          && incoming().get('equipo_id', null) == existing().get('equipo_id', null)
           && incoming().diff(existing()).affectedKeys().hasOnly(['nombre'])
         )
       );

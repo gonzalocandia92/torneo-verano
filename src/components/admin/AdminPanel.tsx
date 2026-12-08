@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Shield,
   Trophy,
   Users,
   X,
@@ -20,8 +21,9 @@ import {
 import { AdminTorneosSection } from './AdminTorneosSection';
 import { AdminEquiposPlantelesSection } from './AdminEquiposPlantelesSection';
 import { AdminFixtureSection } from './AdminFixtureSection';
+import { AdminDelegadosSection } from './AdminDelegadosSection';
 
-type AdminSection = 'resumen' | 'torneos' | 'equipos' | 'fixture';
+type AdminSection = 'resumen' | 'torneos' | 'equipos' | 'delegados' | 'fixture';
 
 interface AdminPanelProps {
   data: PublicTournamentSnapshot;
@@ -88,6 +90,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     { id: 'resumen', label: 'Resumen y Seed', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'torneos', label: 'Torneos y Zonas', icon: <Trophy className="w-4 h-4" /> },
     { id: 'equipos', label: 'Equipos y Planteles', icon: <Users className="w-4 h-4" /> },
+    { id: 'delegados', label: 'Delegados', icon: <Shield className="w-4 h-4" /> },
     { id: 'fixture', label: 'Fixture y Resultados', icon: <CalendarDays className="w-4 h-4" /> },
   ];
 
@@ -244,7 +247,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Panel de Administración
               </h1>
               <p className="text-sm text-slate-500 mt-0.5">
-                Gestión centralizada multi-torneo (Fase 1 — MVP).
+                Gestión centralizada multi-torneo, delegados por club, planteles y resultados.
               </p>
             </div>
 
@@ -313,7 +316,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             {/* Quick Navigation Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <button
                 type="button"
                 onClick={() => selectSection('torneos')}
@@ -321,7 +324,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               >
                 <div className="font-semibold text-slate-950">Torneos y Zonas</div>
                 <div className="text-xs text-slate-500">
-                  Crear nuevas ediciones, categorías y zonas.
+                  Crear ediciones, categorías, zonas y fecha límite de listas.
                 </div>
               </button>
               <button
@@ -332,6 +335,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="font-semibold text-slate-950">Equipos y Planteles</div>
                 <div className="text-xs text-slate-500">
                   Buscar jugadores por DNI, asignar dorsales y marcar CONF.
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectSection('delegados')}
+                className="text-left bg-white border border-slate-200 rounded-2xl p-5 hover:border-orange-500/60 transition-colors space-y-1"
+              >
+                <div className="font-semibold text-slate-950">Delegados</div>
+                <div className="text-xs text-slate-500">
+                  Invitar delegados por correo, activar/desactivar y reasignar equipo.
                 </div>
               </button>
               <button
@@ -358,6 +371,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             jugadores={jugadores}
             onRefresh={handleRefreshAll}
           />
+        )}
+
+        {section === 'delegados' && user && (
+          <AdminDelegadosSection equipos={data.equipos} adminUid={user.uid} />
         )}
 
         {section === 'fixture' && (

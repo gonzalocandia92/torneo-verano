@@ -9,8 +9,8 @@ import type {
 } from '../../domain/types';
 import {
   checkRosterDniConflict,
+  deriveJugadorIdFromDni,
   isValidDni,
-  makeJugadorIdFromDni,
   normalizeDni,
 } from '../../domain/validation';
 import {
@@ -262,7 +262,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
     setDniLookupMessage('');
     try {
       // Check conflict in same category first
-      const conflict = checkRosterDniConflict(
+      const conflict = await checkRosterDniConflict(
         plantelesInCategory,
         cleanDni,
         activeInscripcionId
@@ -277,7 +277,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         return;
       }
 
-      const jugadorId = makeJugadorIdFromDni(cleanDni);
+      const jugadorId = await deriveJugadorIdFromDni(cleanDni);
       const found = jugadorMap.get(jugadorId) ?? (await findJugadorByDni(cleanDni));
       if (found) {
         setRosterForm((prev) => ({
@@ -316,12 +316,15 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   const handleSavePlantelJugador = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCategoriaId || !activeInscripcionId) return;
+    const activeIns = inscripciones.find((i) => i.id === activeInscripcionId);
+    if (!activeIns) return;
     setSaving(true);
     setFeedback(null);
     try {
       await addOrUpdatePlantelJugador({
         categoria_id: activeCategoriaId,
         inscripcion_equipo_id: activeInscripcionId,
+        equipo_id: activeIns.equipo_id,
         jugador: {
           dni: rosterForm.dni,
           nombre: rosterForm.nombre,

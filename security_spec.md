@@ -1,27 +1,28 @@
-# Security Specification — LigaBase (Fase 1 MVP — Audited)
+# Security Specification — LigaBase (Fase 2 · Paso 1: Delegados)
 
 ## 1. Data Invariants & Privacy Boundaries
-1. **Public Portal (Zero-Auth Read, Zero PII)**: `torneos`, `categorias`, `zonas`, `equipos`, `inscripciones_equipos`, `planteles_jugadores`, and `partidos` are publicly readable without authentication so spectators can view fixtures, dynamically computed standings, and team rosters with the `CONF` badge.
-2. **Strict PII Isolation & Opaque Public IDs**: `jugadores` (contains `dni`, `fecha_nacimiento`, `telefono`) and `perfiles_usuario` (contains `email` and `rol`) are strictly isolated. Unauthenticated users can NEVER read `jugadores` or `perfiles_usuario`. `jugadores/{jugadorId}` is Admin-only and keyed by a deterministic one-way SHA-256 hash of the normalized DNI (`^jug_[a-f0-9]{20}$`). Public `planteles_jugadores` documents expose ONLY non-PII fields (`inscripcion_equipo_id`, `categoria_id`, `jugador_id`, `nombre_completo`, `dorsal`, `es_confederado`, `habilitado`), ensuring raw DNI digits never appear in public network responses or document IDs.
-3. **Strict RBAC Admin Writes**: Every write across all tournament collections checks `isAdmin()`, which exclusively validates `perfiles_usuario/{request.auth.uid}` (`rol == 'admin' && activo == true`) with `email_verified == true`. Even bootstrap emails have zero direct write bypass if their profile is missing or deactivated (`activo == false`).
-4. **Controlled First-Admin Bootstrap**: Only verified emails explicitly allowlisted in `isBootstrapEmail()` can atomically create `system_config/bootstrap` (once) and their own initial `perfiles_usuario/{uid}` (`rol: 'admin'`, `activo: true`). Any other verified Google account is rejected both in `firestore.rules` and the frontend. Existing users can NEVER modify their own `rol` or `activo` fields.
-5. **Transactional Relational & Uniqueness Invariants**:
-   - `jugadores/{jugadorId}` enforces `UNIQUE(dni)` via deterministic hash ID (`^jug_[a-f0-9]{20}$`).
-   - `inscripciones_equipos/{categoria_id}__{equipo_id}` enforces `UNIQUE(categoria_id, equipo_id)` atomically via transaction and validates parent `categorias` and `equipos`.
-   - `planteles_jugadores/{categoria_id}__{jugador_id}` enforces `UNIQUE(categoria_id, jugador_id)` atomically via Firestore transaction, validates parent docs, and keeps `inscripcion_equipo_id` immutable on update so a player cannot be silently moved between teams.
-   - `partidos` validates `local_id != visitante_id`, blocks ties on `finalizado`, and enforces score direction on W.O. (`wo_local => puntos_local > puntos_visitante`, `wo_visitante => puntos_visitante > puntos_local`).
-6. **Strict Schema & Safe URL Validation**: Every write runs `isValid<Entity>(incoming())` with `hasAll`/`hasOnly` key guards, string `.size()` bounds, regex checks, and `^https?://.+` scheme enforcement on `logo_url` and `escudo_url`.
+1. **Public Portal (Zero-Auth Read, Zero PII)**: `torneos`, `categorias`, `zonas`, `equipos`, `inscripciones_equipos`, `planteles_jugadores`, and `partidos` are publicly readable without authentication.
+2. **Hardened Opaque Player IDs (PBKDF2-HMAC-SHA256)**: `jugador_id` (`^jug_[a-f0-9]{20}$`) is derived with Web Crypto PBKDF2-HMAC-SHA256 (100,000 iterations, salt `ligabase:dni:pbkdf2:v2`), replacing plain SHA-256 to raise offline rainbow-table cost by 100,000x on Starter-tier Firebase (with a single-function async upgrade path to a Cloud Function HMAC-SHA256 endpoint on Blaze plan). Public `planteles_jugadores` exposes ONLY non-PII fields (`nombre_completo`, `dorsal`, `es_confederado`, `habilitado`).
+3. **Strict PII Isolation for `jugadores` & Team-Scoped `planteles_privado`**:
+   - `jugadores` is strictly Admin-only for `get`, `list`, `update`, and `delete`. Delegates can NEVER read or search `jugadores` (they may only `create` a new player record atomically while enrolling a player into their own team; existing global players are reused without reading or modifying `jugadores`).
+   - To let delegates see personal data (`nombre`, `apellido`, `dni`) ONLY for players on their own roster without opening `jugadores`, we maintain a team-scoped mirror collection `planteles_privado/{categoria_id}__{jugador_id}` containing `equipo_id`. Firestore Rules enforce `resource.data.equipo_id == myEquipoId()` on both `get` and `list`, so delegates can ONLY query `where('equipo_id', '==', myEquipoId)` and are blocked from reading any other team's PII.
+4. **Delegate Onboarding via `invitaciones_delegados`**:
+   - Admin manages `invitaciones_delegados/{normalized_email}` (`email`, `equipo_id`, `activo`, `creado_por`).
+   - `list`, `create`, `update`, `delete` are Admin-only; `get` allows Admin or the verified user matching that exact email key so their browser can read their assigned `equipo_id` on first login (zero enumeration of other invitations).
+   - On first Google login, `perfiles_usuario/{uid}` `allow create` validates via `get()` that an active invitation exists for `request.auth.token.email.lower()`, forcing `rol == 'delegado'`, `activo == true`, and `equipo_id == invite.equipo_id`. Users without an active invitation cannot self-create any profile.
+5. **Server-Enforced Roster Deadline (`torneos.fecha_limite_lista` as `Timestamp`)**:
+   - `torneos.fecha_limite_lista` is stored as a Firestore `Timestamp` (or `null`).
+   - Delegate writes (`create`, `update`, `delete`) on `planteles_jugadores` and `planteles_privado` verify `request.time <= torneo.fecha_limite_lista` (when non-null). Past the deadline, delegates are read-only in both UI and Firestore Rules; Admin always retains full edit rights.
+6. **Immutability & Role Isolation**:
+   - `isAdmin()` validates exclusively `perfiles_usuario/{uid}` (`rol == 'admin' && activo == true`).
+   - Delegates cannot change `inscripcion_equipo_id`, `habilitado`, their own `rol`, `activo`, or `equipo_id`.
 
-## 2. Adversarial Payloads (Must Return PERMISSION_DENIED)
-1. **Unauthenticated Torneo Creation**: Anonymous client calls `setDoc(doc(db, 'torneos', 'hack'), {...})` -> DENIED.
-2. **Arbitrary Authenticated Google Account Write**: Verified non-admin Google account attempts to create `system_config/bootstrap`, `perfiles_usuario/{uid}` with `rol: 'admin'`, or write to `torneos` -> DENIED.
-3. **Deactivated Bootstrap Admin Bypass**: Bootstrap email whose `perfiles_usuario/{uid}` has `activo: false` attempts to write to `partidos` -> DENIED (`isAdmin()` requires `activo == true`).
-4. **Public PII Read (`jugadores`)**: Anonymous or non-admin client calls `getDoc`/`getDocs` on `jugadores` -> DENIED.
-5. **Raw DNI Injection into Public Roster (`planteles_jugadores`)**: Admin writes `planteles_jugadores/cat_1__38111222` or includes `dni`/`telefono` -> DENIED by `isValidJugadorId()` and `hasOnly()`.
-6. **Email Spoofing Admin Bypass**: Authenticated user with bootstrap email and `email_verified: false` attempts bootstrap -> DENIED.
-7. **Own-Role Privilege Escalation Update**: Existing `delegado` user updates `perfiles_usuario/{uid}` changing `rol` to `'admin'` -> DENIED.
-8. **Silent Cross-Team Roster Reassignment**: Admin updates `planteles_jugadores/{id}` modifying `inscripcion_equipo_id` -> DENIED (`incoming().inscripcion_equipo_id == existing().inscripcion_equipo_id`).
-9. **Basketball Tie & Inverted W.O. Violation**: Admin saves `partidos/{id}` with `estado: 'finalizado'` and `70-70`, or `estado: 'wo_local'` with `0-20` -> DENIED.
-10. **Self-Match Violation**: Admin creates `partidos/{id}` with `local_id == visitante_id` -> DENIED.
-11. **XSS URL Scheme Injection**: Admin writes `escudo_url: 'javascript:alert(1)'` or `logo_url: 'data:text/html,...'` -> DENIED by `isOptionalHttpUrl()`.
-12. **Composite Key Spoofing (`planteles_jugadores`)**: Admin creates `planteles_jugadores/fake_id` where `plantelId != categoria_id + '__' + jugador_id` -> DENIED.
+## 2. Adversarial Payloads Covered in `firestore.rules.emulator.test.ts`
+1. Unauthenticated reads of `jugadores`, `planteles_privado`, `perfiles_usuario`, and `invitaciones_delegados` -> DENIED.
+2. Delegate A writing (`create`/`update`/`delete`) to Delegate B's `planteles_jugadores` or `planteles_privado` -> DENIED.
+3. Inactive delegate (`activo: false`) writing to their own team's roster -> DENIED.
+4. Active delegate writing to their own team's roster after `torneos.fecha_limite_lista` (`Timestamp` in the past) -> DENIED (Admin still SUCCEEDS).
+5. Delegate attempting to change `inscripcion_equipo_id` on a roster doc, or changing their own `rol` / `equipo_id` / `activo` in `perfiles_usuario` -> DENIED.
+6. User attempting to create `perfiles_usuario/{uid}` without an invitation, with an inactive invitation, or choosing a different `rol` or `equipo_id` than the invitation -> DENIED.
+7. Delegate attempting `get` or `list` on `jugadores` or on another team's `planteles_privado` -> DENIED (while reading own team's `planteles_privado` SUCCEEDS).
+8. Delegate attempting to `list` `invitaciones_delegados` or `get` another user's invitation -> DENIED.

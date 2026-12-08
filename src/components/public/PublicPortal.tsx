@@ -16,7 +16,9 @@ interface PublicPortalProps {
   error: string | null;
   isPreviewMode: boolean;
   isAdmin: boolean;
+  isDelegate: boolean;
   onEnterAdmin: () => void;
+  onEnterDelegate: () => void;
   onEnablePreview: () => void;
   onExitPreview: () => void;
   onRetry: () => void;
@@ -28,7 +30,9 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   error,
   isPreviewMode,
   isAdmin,
+  isDelegate,
   onEnterAdmin,
+  onEnterDelegate,
   onEnablePreview,
   onExitPreview,
   onRetry,
@@ -145,18 +149,29 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             })}
           </nav>
 
-          {/* Zone 3: Discrete Admin Access icon/button per DESIGN_SYSTEM.md §4 */}
+          {/* Zone 3: Discrete Management Access icon/button per DESIGN_SYSTEM.md §4 */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={onEnterAdmin}
-              aria-label={isAdmin ? 'Ir al Panel de Administración' : 'Acceso Administrador'}
+              onClick={isDelegate ? onEnterDelegate : onEnterAdmin}
+              aria-label={
+                isAdmin
+                  ? 'Ir al Panel de Administración'
+                  : isDelegate
+                    ? 'Ir al Portal de Delegado'
+                    : 'Acceso de Gestión (Admin / Delegados)'
+              }
               className="min-h-[44px] min-w-[44px] px-3 rounded-xl text-slate-500 hover:text-slate-950 hover:bg-slate-100 transition-colors inline-flex items-center justify-center gap-2 text-xs font-semibold whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
             >
               {isAdmin ? (
                 <>
                   <ShieldCheck className="w-4 h-4 text-orange-600" />
                   <span className="hidden sm:inline text-slate-900">Panel Admin</span>
+                </>
+              ) : isDelegate ? (
+                <>
+                  <Users className="w-4 h-4 text-orange-600" />
+                  <span className="hidden sm:inline text-slate-900">Mi Equipo</span>
                 </>
               ) : (
                 <Lock className="w-4 h-4" />

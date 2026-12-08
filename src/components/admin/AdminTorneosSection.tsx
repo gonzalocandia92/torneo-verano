@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Check, X } from 'lucide-react';
+import { Plus, Pencil, Trash2, Check, X, Clock } from 'lucide-react';
 import type {
   Categoria,
   CategoriaFormato,
@@ -8,7 +8,13 @@ import type {
   TorneoEstado,
   Zona,
 } from '../../domain/types';
-import { slugify } from '../../domain/validation';
+import {
+  formatDeadlineDateTime,
+  fromDatetimeLocalValue,
+  isRosterDeadlinePassed,
+  slugify,
+  toDatetimeLocalValue,
+} from '../../domain/validation';
 import {
   deleteCategoria,
   deleteTorneo,
@@ -30,6 +36,7 @@ const EMPTY_TORNEO = {
   slug: '',
   fecha_inicio: new Date().toISOString().slice(0, 10),
   fecha_fin: new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10),
+  fecha_limite_lista_local: '',
   estado: 'en_curso' as TorneoEstado,
   pts_victoria: 2,
   pts_derrota: 1,
@@ -85,6 +92,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
       slug: t.slug,
       fecha_inicio: t.fecha_inicio,
       fecha_fin: t.fecha_fin,
+      fecha_limite_lista_local: toDatetimeLocalValue(t.fecha_limite_lista),
       estado: t.estado,
       pts_victoria: t.pts_victoria,
       pts_derrota: t.pts_derrota,
@@ -107,7 +115,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
           slug: torneoForm.slug || slugify(torneoForm.nombre),
           fecha_inicio: torneoForm.fecha_inicio,
           fecha_fin: torneoForm.fecha_fin,
-          fecha_limite_lista: null,
+          fecha_limite_lista: fromDatetimeLocalValue(torneoForm.fecha_limite_lista_local),
           estado: torneoForm.estado,
           pts_victoria: Number(torneoForm.pts_victoria),
           pts_derrota: Number(torneoForm.pts_derrota),
@@ -435,6 +443,40 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                 className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-600"
               />
             </div>
+
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label
+                htmlFor="torneo-limite-lista"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Fecha límite Lista de Buena Fe (delegados, opcional)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="torneo-limite-lista"
+                  type="datetime-local"
+                  value={torneoForm.fecha_limite_lista_local}
+                  onChange={(e) =>
+                    setTorneoForm((p) => ({ ...p, fecha_limite_lista_local: e.target.value }))
+                  }
+                  className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+                {torneoForm.fecha_limite_lista_local && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTorneoForm((p) => ({ ...p, fecha_limite_lista_local: '' }))
+                    }
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 min-h-[44px] whitespace-nowrap"
+                  >
+                    Quitar límite
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Pasada esta fecha y hora, los delegados pasan automáticamente a modo solo lectura (en interfaz y en Firestore Rules). El administrador siempre puede editar.
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2">
@@ -495,6 +537,23 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                           {TORNEO_ESTADO_LABEL[t.estado]} · {t.pts_victoria}-{t.pts_derrota}-{t.pts_wo} ·{' '}
                           <span className="font-mono">{t.slug}</span>
                         </div>
+                        {t.fecha_limite_lista && (
+                          <div
+                            className={`inline-flex items-center gap-1 text-[11px] font-semibold mt-1 tabular-nums ${
+                              isRosterDeadlinePassed(t.fecha_limite_lista)
+                                ? 'text-red-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>
+                              Lista:{' '}
+                              {isRosterDeadlinePassed(t.fecha_limite_lista)
+                                ? `cerrada (${formatDeadlineDateTime(t.fecha_limite_lista)})`
+                                : `hasta ${formatDeadlineDateTime(t.fecha_limite_lista)}`}
+                            </span>
+                          </div>
+                        )}
                       </button>
 
                       <div className="flex items-center gap-1 shrink-0">

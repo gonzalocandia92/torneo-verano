@@ -1,4 +1,5 @@
 import {
+  Timestamp,
   collection,
   deleteDoc,
   doc,
@@ -19,26 +20,30 @@ import type {
   Categoria,
   Equipo,
   InscripcionEquipo,
+  InvitacionDelegado,
   Jugador,
   Partido,
   PerfilUsuario,
   PlantelJugador,
+  PlantelJugadorPrivado,
   PublicTournamentSnapshot,
   Torneo,
   Zona,
 } from '../domain/types';
 import {
+  deriveJugadorIdFromDni,
   formatNombreCompleto,
   isSafeHttpUrl,
   isValidDni,
   isValidDorsal,
+  isValidEmailKey,
   isValidHexColor,
   isValidJugadorId,
   isValidSlug,
   makeInscripcionId,
-  makeJugadorIdFromDni,
   makePlantelId,
   normalizeDni,
+  normalizeEmailKey,
   slugify,
   validateMatchResult,
 } from '../domain/validation';
@@ -49,9 +54,47 @@ function generateId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 
+function normalizeTimestampToIso(raw: unknown): string | null {
+  if (!raw) return null;
+  if (raw instanceof Timestamp) {
+    return raw.toDate().toISOString();
+  }
+  if (typeof raw === 'object' && raw !== null && 'toDate' in raw) {
+    const candidate = (raw as { toDate?: () => Date }).toDate;
+    if (typeof candidate === 'function') {
+      const d = candidate.call(raw);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
+  }
+  if (typeof raw === 'string') {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  return null;
+}
+
+function toFirestoreTimestampOrNull(iso: string | null | undefined): Timestamp | null {
+  if (!iso || !iso.trim()) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    throw new Error('La fecha límite de lista de buena fe no es válida.');
+  }
+  return Timestamp.fromDate(d);
+}
+
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code ?? '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'permission-denied' ||
+    msg.includes('permission-denied') ||
+    msg.includes('Missing or insufficient permissions')
+  );
+}
+
 /**
  * Public read-only snapshot for the spectator portal.
- * NEVER reads `jugadores` or `perfiles_usuario` (both Admin-only PII collections).
+ * NEVER reads `jugadores`, `planteles_privado`, `invitaciones_delegados`, or `perfiles_usuario`.
  */
 export async function fetchPublicSnapshot(): Promise<PublicTournamentSnapshot> {
   const loadCollection = async <T>(name: string, maxDocs = 250): Promise<T[]> => {
@@ -63,9 +106,12 @@ export async function fetchPublicSnapshot(): Promise<PublicTournamentSnapshot> {
     }
   };
 
-  const [torneos, categorias, zonas, equipos, inscripciones, rawPlanteles, partidos] =
+  const [rawTorneos, categorias, zonas, equipos, inscripciones, rawPlanteles, partidos] =
     await Promise.all([
-      loadCollection<Torneo>('torneos', 100),
+      loadCollection<Omit<Torneo, 'fecha_limite_lista'> & { fecha_limite_lista?: unknown }>(
+        'torneos',
+        100
+      ),
       loadCollection<Categoria>('categorias', 150),
       loadCollection<Zona>('zonas', 200),
       loadCollection<Equipo>('equipos', 200),
@@ -75,6 +121,11 @@ export async function fetchPublicSnapshot(): Promise<PublicTournamentSnapshot> {
       >('planteles_jugadores', 500),
       loadCollection<Partido>('partidos', 400),
     ]);
+
+  const torneos: Torneo[] = rawTorneos.map((t) => ({
+    ...t,
+    fecha_limite_lista: normalizeTimestampToIso(t.fecha_limite_lista),
+  }));
 
   const planteles: PlantelJugador[] = rawPlanteles.map((p) => ({
     id: p.id,
@@ -115,7 +166,7 @@ export async function fetchAllJugadores(): Promise<Jugador[]> {
 export async function findJugadorByDni(rawDni: string): Promise<Jugador | null> {
   const dni = normalizeDni(rawDni);
   if (!isValidDni(dni)) return null;
-  const jugadorId = makeJugadorIdFromDni(dni);
+  const jugadorId = await deriveJugadorIdFromDni(dni);
   const path = `jugadores/${jugadorId}`;
   try {
     const snap = await getDoc(doc(db, 'jugadores', jugadorId));
@@ -126,8 +177,27 @@ export async function findJugadorByDni(rawDni: string): Promise<Jugador | null> 
   }
 }
 
+/**
+ * Team-scoped private roster fetch for active delegates (and Admin).
+ * Always includes `where('equipo_id', '==', equipoId)` so Firestore Rules enforce
+ * team isolation on `list` queries without ever opening `jugadores`.
+ */
+export async function fetchPlantelesPrivadoForEquipo(
+  equipoId: string
+): Promise<PlantelJugadorPrivado[]> {
+  const path = 'planteles_privado';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('equipo_id', '==', equipoId), limit(300))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugadorPrivado);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 // -----------------------------------------------------------------------------
-// Auth Profile & Controlled First-Admin Bootstrap
+// Auth Profile, Controlled First-Admin Bootstrap & Delegate Invite Onboarding
 // -----------------------------------------------------------------------------
 export async function resolveOrBootstrapUserProfile(
   user: User
@@ -142,60 +212,230 @@ export async function resolveOrBootstrapUserProfile(
     handleFirestoreError(error, OperationType.GET, profilePath);
   }
 
-  // Only verified accounts explicitly listed in the bootstrap allowlist can initialize
-  // the first admin profile. Any other Google account receives null and is denied access.
-  if (!user.email || !user.emailVerified || !isBootstrapAdminEmail(user.email)) {
+  if (!user.email || !user.emailVerified) {
     return null;
   }
 
-  const bootstrapRef = doc(db, 'system_config', 'bootstrap');
-  let bootstrapData: { firstAdminUid?: string; initialized?: boolean } | null = null;
-  try {
-    const bootSnap = await getDoc(bootstrapRef);
-    if (bootSnap.exists()) {
-      bootstrapData = bootSnap.data() as { firstAdminUid?: string; initialized?: boolean };
+  // 1) Controlled one-time bootstrap for the first administrator account.
+  if (isBootstrapAdminEmail(user.email)) {
+    const bootstrapRef = doc(db, 'system_config', 'bootstrap');
+    let bootstrapData: { firstAdminUid?: string; initialized?: boolean } | null = null;
+    try {
+      const bootSnap = await getDoc(bootstrapRef);
+      if (bootSnap.exists()) {
+        bootstrapData = bootSnap.data() as { firstAdminUid?: string; initialized?: boolean };
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, 'system_config/bootstrap');
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, 'system_config/bootstrap');
+
+    const displayName = (user.displayName || user.email.split('@')[0] || 'Administrador')
+      .trim()
+      .slice(0, 120);
+
+    const profileData = {
+      email: user.email,
+      nombre: displayName,
+      rol: 'admin' as const,
+      equipo_id: null,
+      activo: true,
+    };
+
+    if (!bootstrapData) {
+      try {
+        const batch = writeBatch(db);
+        batch.set(bootstrapRef, {
+          firstAdminUid: user.uid,
+          initialized: true,
+        });
+        batch.set(doc(db, 'perfiles_usuario', user.uid), profileData);
+        await batch.commit();
+        return { id: user.uid, ...profileData };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, profilePath);
+      }
+    }
+
+    if (bootstrapData.firstAdminUid === user.uid) {
+      try {
+        await setDoc(doc(db, 'perfiles_usuario', user.uid), profileData);
+        return { id: user.uid, ...profileData };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, profilePath);
+      }
+    }
+
+    return null;
   }
 
-  const displayName = (user.displayName || user.email.split('@')[0] || 'Administrador')
+  // 2) Invited delegate first-login onboarding via `invitaciones_delegados/{email_lower}`.
+  const emailKey = normalizeEmailKey(user.email);
+  if (!isValidEmailKey(emailKey)) {
+    return null;
+  }
+
+  const invitePath = `invitaciones_delegados/${emailKey}`;
+  let invite: Omit<InvitacionDelegado, 'id'> | null = null;
+  try {
+    const inviteSnap = await getDoc(doc(db, 'invitaciones_delegados', emailKey));
+    if (inviteSnap.exists()) {
+      invite = inviteSnap.data() as Omit<InvitacionDelegado, 'id'>;
+    }
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      return null;
+    }
+    handleFirestoreError(error, OperationType.GET, invitePath);
+  }
+
+  if (!invite || !invite.activo || !invite.equipo_id) {
+    return null;
+  }
+
+  const displayName = (user.displayName || emailKey.split('@')[0] || 'Delegado')
     .trim()
     .slice(0, 120);
 
-  const profileData = {
-    email: user.email,
+  const delegateProfile = {
+    email: emailKey,
     nombre: displayName,
-    rol: 'admin' as const,
-    equipo_id: null,
+    rol: 'delegado' as const,
+    equipo_id: invite.equipo_id,
     activo: true,
   };
 
-  if (!bootstrapData) {
-    try {
-      const batch = writeBatch(db);
-      batch.set(bootstrapRef, {
-        firstAdminUid: user.uid,
-        initialized: true,
+  try {
+    await setDoc(doc(db, 'perfiles_usuario', user.uid), delegateProfile);
+    return { id: user.uid, ...delegateProfile };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, profilePath);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Admin CRUD: Delegados e Invitaciones
+// -----------------------------------------------------------------------------
+export async function fetchInvitacionesDelegados(): Promise<InvitacionDelegado[]> {
+  const path = 'invitaciones_delegados';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }) as InvitacionDelegado)
+      .sort((a, b) => a.email.localeCompare(b.email, 'es'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchDelegadoPerfiles(): Promise<PerfilUsuario[]> {
+  const path = 'perfiles_usuario';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('rol', '==', 'delegado'), limit(200))
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }) as PerfilUsuario)
+      .sort((a, b) => a.email.localeCompare(b.email, 'es'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveInvitacionDelegado(input: {
+  email: string;
+  equipo_id: string;
+  activo: boolean;
+  adminUid: string;
+  existingPerfilUid?: string | null;
+}): Promise<string> {
+  const emailKey = normalizeEmailKey(input.email);
+  if (!isValidEmailKey(emailKey)) {
+    throw new Error('Ingresá un correo electrónico de Google válido (ej. delegado@gmail.com).');
+  }
+  if (!input.equipo_id) {
+    throw new Error('Seleccioná el equipo asignado al delegado.');
+  }
+
+  const inviteRef = doc(db, 'invitaciones_delegados', emailKey);
+  const path = `invitaciones_delegados/${emailKey}`;
+
+  try {
+    const existingInvite = await getDoc(inviteRef);
+    const batch = writeBatch(db);
+
+    if (existingInvite.exists()) {
+      batch.update(inviteRef, {
+        equipo_id: input.equipo_id,
+        activo: input.activo,
       });
-      batch.set(doc(db, 'perfiles_usuario', user.uid), profileData);
-      await batch.commit();
-      return { id: user.uid, ...profileData };
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, profilePath);
+    } else {
+      batch.set(inviteRef, {
+        email: emailKey,
+        equipo_id: input.equipo_id,
+        activo: input.activo,
+        creado_por: input.adminUid,
+      });
     }
-  }
 
-  if (bootstrapData.firstAdminUid === user.uid) {
-    try {
-      await setDoc(doc(db, 'perfiles_usuario', user.uid), profileData);
-      return { id: user.uid, ...profileData };
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, profilePath);
+    if (input.existingPerfilUid) {
+      batch.update(doc(db, 'perfiles_usuario', input.existingPerfilUid), {
+        equipo_id: input.equipo_id,
+        activo: input.activo,
+      });
     }
-  }
 
-  return null;
+    await batch.commit();
+    return emailKey;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateDelegadoPerfil(input: {
+  uid: string;
+  email: string;
+  equipo_id: string;
+  activo: boolean;
+  hasInvite: boolean;
+}): Promise<void> {
+  const path = `perfiles_usuario/${input.uid}`;
+  const emailKey = normalizeEmailKey(input.email);
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'perfiles_usuario', input.uid), {
+      equipo_id: input.equipo_id,
+      activo: input.activo,
+    });
+    if (input.hasInvite && isValidEmailKey(emailKey)) {
+      batch.update(doc(db, 'invitaciones_delegados', emailKey), {
+        equipo_id: input.equipo_id,
+        activo: input.activo,
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteInvitacionDelegado(
+  emailKey: string,
+  existingPerfilUid?: string | null
+): Promise<void> {
+  const cleanKey = normalizeEmailKey(emailKey);
+  const path = `invitaciones_delegados/${cleanKey}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'invitaciones_delegados', cleanKey));
+    if (existingPerfilUid) {
+      batch.update(doc(db, 'perfiles_usuario', existingPerfilUid), {
+        activo: false,
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -211,7 +451,9 @@ export async function saveTorneo(
     throw new Error('El nombre del torneo debe tener al menos 2 caracteres.');
   }
   if (!isValidSlug(cleanSlug)) {
-    throw new Error('El slug debe tener entre 2 y 80 caracteres (letras minúsculas, números y guiones).');
+    throw new Error(
+      'El slug debe tener entre 2 y 80 caracteres (letras minúsculas, números y guiones).'
+    );
   }
   if (!isSafeHttpUrl(input.logo_url)) {
     throw new Error('La URL del logo debe comenzar con https:// o http://.');
@@ -221,7 +463,9 @@ export async function saveTorneo(
     (t) => t.slug === cleanSlug && t.id !== input.id
   );
   if (duplicateSlug) {
-    throw new Error(`Ya existe un torneo con el slug "${cleanSlug}". Elegí otro identificador único.`);
+    throw new Error(
+      `Ya existe un torneo con el slug "${cleanSlug}". Elegí otro identificador único.`
+    );
   }
 
   const id = input.id || generateId('torneo');
@@ -230,7 +474,7 @@ export async function saveTorneo(
     slug: cleanSlug,
     fecha_inicio: input.fecha_inicio,
     fecha_fin: input.fecha_fin,
-    fecha_limite_lista: input.fecha_limite_lista ? input.fecha_limite_lista.slice(0, 40) : null,
+    fecha_limite_lista: toFirestoreTimestampOrNull(input.fecha_limite_lista),
     estado: input.estado,
     pts_victoria: Math.max(0, Math.min(10, Math.trunc(input.pts_victoria))),
     pts_derrota: Math.max(0, Math.min(10, Math.trunc(input.pts_derrota))),
@@ -434,32 +678,55 @@ export async function deleteInscripcionEquipo(inscripcionId: string): Promise<vo
   }
 }
 
-async function syncPublicDisplayNameAcrossRosters(
+async function syncPlayerDetailsAcrossRostersAdmin(
   jugadorId: string,
-  nombreCompleto: string,
+  details: {
+    nombre_completo: string;
+    nombre: string;
+    apellido: string;
+    fecha_nacimiento: string;
+    telefono: string | null;
+  },
   excludePlantelId?: string
 ): Promise<void> {
-  const rosterSnap = await getDocs(
-    query(collection(db, 'planteles_jugadores'), where('jugador_id', '==', jugadorId), limit(100))
-  );
-  const toUpdate = rosterSnap.docs.filter((d) => d.id !== excludePlantelId);
-  if (toUpdate.length === 0) return;
+  const [rosterSnap, privSnap] = await Promise.all([
+    getDocs(
+      query(collection(db, 'planteles_jugadores'), where('jugador_id', '==', jugadorId), limit(100))
+    ),
+    getDocs(
+      query(collection(db, 'planteles_privado'), where('jugador_id', '==', jugadorId), limit(100))
+    ),
+  ]);
+
+  const toUpdatePublic = rosterSnap.docs.filter((d) => d.id !== excludePlantelId);
+  const toUpdatePriv = privSnap.docs.filter((d) => d.id !== excludePlantelId);
+  if (toUpdatePublic.length === 0 && toUpdatePriv.length === 0) return;
 
   const batch = writeBatch(db);
-  toUpdate.forEach((d) => {
-    batch.update(d.ref, { nombre_completo: nombreCompleto });
+  toUpdatePublic.forEach((d) => {
+    batch.update(d.ref, { nombre_completo: details.nombre_completo });
+  });
+  toUpdatePriv.forEach((d) => {
+    batch.update(d.ref, {
+      nombre: details.nombre,
+      apellido: details.apellido,
+      fecha_nacimiento: details.fecha_nacimiento,
+      telefono: details.telefono,
+    });
   });
   await batch.commit();
 }
 
 /**
- * Atomically enforces UNIQUE(categoria_id, dni) using a deterministic document ID
- * (`${categoria_id}__${jugadorId}`, where `jugadorId` is a non-reversible SHA-256 hash of DNI)
- * inside a Firestore transaction.
+ * Admin roster mutation.
+ * Atomically enforces UNIQUE(categoria_id, dni) using `${categoria_id}__${jugadorId}`
+ * (where `jugadorId` is PBKDF2-HMAC-SHA256 derived `jug_<20-hex>`) and maintains
+ * `jugadores`, `planteles_jugadores`, and `planteles_privado` in lockstep.
  */
 export async function addOrUpdatePlantelJugador(params: {
   categoria_id: string;
   inscripcion_equipo_id: string;
+  equipo_id: string;
   jugador: {
     dni: string;
     nombre: string;
@@ -489,12 +756,13 @@ export async function addOrUpdatePlantelJugador(params: {
     throw new Error('El dorsal debe ser un número entero entre 0 y 99.');
   }
 
-  const jugadorId = makeJugadorIdFromDni(dni);
+  const jugadorId = await deriveJugadorIdFromDni(dni);
   const plantelId = makePlantelId(params.categoria_id, jugadorId);
   const nombreCompleto = formatNombreCompleto(nombre, apellido);
 
   const jugadorRef = doc(db, 'jugadores', jugadorId);
   const plantelRef = doc(db, 'planteles_jugadores', plantelId);
+  const privadoRef = doc(db, 'planteles_privado', plantelId);
 
   const jugadorPayload = {
     dni,
@@ -508,8 +776,9 @@ export async function addOrUpdatePlantelJugador(params: {
 
   try {
     await runTransaction(db, async (tx) => {
-      const [plantelSnap, jugadorSnap] = await Promise.all([
+      const [plantelSnap, privadoSnap, jugadorSnap] = await Promise.all([
         tx.get(plantelRef),
+        tx.get(privadoRef),
         tx.get(jugadorRef),
       ]);
 
@@ -568,10 +837,41 @@ export async function addOrUpdatePlantelJugador(params: {
           habilitado: params.habilitado,
         });
       }
+
+      if (privadoSnap.exists()) {
+        tx.update(privadoRef, {
+          nombre: jugadorPayload.nombre,
+          apellido: jugadorPayload.apellido,
+          fecha_nacimiento: jugadorPayload.fecha_nacimiento,
+          telefono: jugadorPayload.telefono,
+        });
+      } else {
+        tx.set(privadoRef, {
+          inscripcion_equipo_id: params.inscripcion_equipo_id,
+          categoria_id: params.categoria_id,
+          equipo_id: params.equipo_id,
+          jugador_id: jugadorId,
+          dni,
+          nombre: jugadorPayload.nombre,
+          apellido: jugadorPayload.apellido,
+          fecha_nacimiento: jugadorPayload.fecha_nacimiento,
+          telefono: jugadorPayload.telefono,
+        });
+      }
     });
 
     if (playerExisted) {
-      await syncPublicDisplayNameAcrossRosters(jugadorId, nombreCompleto, plantelId);
+      await syncPlayerDetailsAcrossRostersAdmin(
+        jugadorId,
+        {
+          nombre_completo: nombreCompleto,
+          nombre: jugadorPayload.nombre,
+          apellido: jugadorPayload.apellido,
+          fecha_nacimiento: jugadorPayload.fecha_nacimiento,
+          telefono: jugadorPayload.telefono,
+        },
+        plantelId
+      );
     }
 
     return plantelId;
@@ -593,11 +893,225 @@ export async function addOrUpdatePlantelJugador(params: {
   }
 }
 
-export async function removePlantelJugador(plantelId: string): Promise<void> {
-  const path = `planteles_jugadores/${plantelId}`;
+/**
+ * Delegate-safe roster mutation.
+ * NEVER reads `jugadores` (which is strictly Admin-only in Firestore Rules).
+ * - On create: attempts Transaction 1 creating `jugadores/{id}` + `planteles_jugadores` +
+ *   `planteles_privado`. If `jugadores/{id}` already exists globally (another category/tournament),
+ *   Firestore rejects the implicit update on `jugadores`, and Transaction 2 atomically writes
+ *   ONLY `planteles_jugadores` + `planteles_privado` (validated by `exists(jugadores/{id})`).
+ * - On edit: updates ONLY `planteles_jugadores` (`nombre_completo`, `dorsal`, `es_confederado`)
+ *   and `planteles_privado` (`nombre`, `apellido`, `fecha_nacimiento`, `telefono`).
+ */
+export async function delegateAddOrUpdatePlantelJugador(params: {
+  categoria_id: string;
+  inscripcion_equipo_id: string;
+  equipo_id: string;
+  jugador: {
+    dni: string;
+    nombre: string;
+    apellido: string;
+    fecha_nacimiento: string;
+    telefono: string | null;
+  };
+  dorsal: number;
+  es_confederado: boolean;
+  isEdit?: boolean;
+  existingJugadorId?: string;
+  hasPrivateDoc?: boolean;
+  equipoNombreByInscripcion?: Record<string, string>;
+}): Promise<string> {
+  const nombre = params.jugador.nombre.trim().slice(0, 80);
+  const apellido = params.jugador.apellido.trim().slice(0, 80);
+  if (!nombre || !apellido) {
+    throw new Error('Ingresá nombre y apellido del jugador.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(params.jugador.fecha_nacimiento)) {
+    throw new Error('Ingresá una fecha de nacimiento válida.');
+  }
+  if (!isValidDorsal(params.dorsal)) {
+    throw new Error('El dorsal debe ser un número entero entre 0 y 99.');
+  }
+
+  const dni = normalizeDni(params.jugador.dni);
+  if (!params.isEdit && !isValidDni(dni)) {
+    throw new Error('El DNI debe contener entre 6 y 12 dígitos numéricos.');
+  }
+
+  const jugadorId =
+    params.isEdit && params.existingJugadorId
+      ? params.existingJugadorId
+      : await deriveJugadorIdFromDni(dni);
+  const plantelId = makePlantelId(params.categoria_id, jugadorId);
+  const nombreCompleto = formatNombreCompleto(nombre, apellido);
+  const telefono = params.jugador.telefono?.trim()
+    ? params.jugador.telefono.trim().slice(0, 30)
+    : null;
+
+  const jugadorRef = doc(db, 'jugadores', jugadorId);
+  const plantelRef = doc(db, 'planteles_jugadores', plantelId);
+  const privadoRef = doc(db, 'planteles_privado', plantelId);
+
+  if (params.isEdit) {
+    try {
+      await runTransaction(db, async (tx) => {
+        const plantelSnap = await tx.get(plantelRef);
+        if (!plantelSnap.exists()) {
+          throw new Error('No se encontró el jugador en tu plantel.');
+        }
+        const existing = plantelSnap.data() as Omit<PlantelJugador, 'id'>;
+        if (existing.inscripcion_equipo_id !== params.inscripcion_equipo_id) {
+          throw new Error('No podés editar jugadores de otro equipo.');
+        }
+
+        tx.update(plantelRef, {
+          nombre_completo: nombreCompleto,
+          dorsal: params.dorsal,
+          es_confederado: params.es_confederado,
+        });
+
+        if (params.hasPrivateDoc) {
+          tx.update(privadoRef, {
+            nombre,
+            apellido,
+            fecha_nacimiento: params.jugador.fecha_nacimiento,
+            telefono,
+          });
+        } else if (isValidDni(dni)) {
+          tx.set(privadoRef, {
+            inscripcion_equipo_id: params.inscripcion_equipo_id,
+            categoria_id: params.categoria_id,
+            equipo_id: params.equipo_id,
+            jugador_id: jugadorId,
+            dni,
+            nombre,
+            apellido,
+            fecha_nacimiento: params.jugador.fecha_nacimiento,
+            telefono,
+          });
+        }
+      });
+      return plantelId;
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          'No se pudo guardar: el plazo de lista de buena fe ya venció o tu delegación no está habilitada para este equipo.'
+        );
+      }
+      if (error instanceof Error && (error.message.includes('No se encontró') || error.message.includes('otro equipo'))) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, `planteles_jugadores/${plantelId}`);
+    }
+  }
+
+  const runCreateTx = async (includeJugadorCreate: boolean) => {
+    await runTransaction(db, async (tx) => {
+      const plantelSnap = await tx.get(plantelRef);
+      if (plantelSnap.exists()) {
+        const existing = plantelSnap.data() as Omit<PlantelJugador, 'id'>;
+        if (existing.inscripcion_equipo_id !== params.inscripcion_equipo_id) {
+          const conflictTeam =
+            params.equipoNombreByInscripcion?.[existing.inscripcion_equipo_id] ?? 'otro equipo';
+          throw new Error(
+            `Conflicto de DNI: el DNI ${dni} ya está inscripto en ${conflictTeam} en esta misma categoría.`
+          );
+        }
+        throw new Error(`Este jugador (DNI ${dni}) ya figura en el plantel de tu equipo.`);
+      }
+
+      if (includeJugadorCreate) {
+        tx.set(jugadorRef, {
+          dni,
+          nombre,
+          apellido,
+          fecha_nacimiento: params.jugador.fecha_nacimiento,
+          telefono,
+        });
+      }
+
+      tx.set(plantelRef, {
+        inscripcion_equipo_id: params.inscripcion_equipo_id,
+        categoria_id: params.categoria_id,
+        jugador_id: jugadorId,
+        nombre_completo: nombreCompleto,
+        dorsal: params.dorsal,
+        es_confederado: params.es_confederado,
+        habilitado: true,
+      });
+
+      tx.set(privadoRef, {
+        inscripcion_equipo_id: params.inscripcion_equipo_id,
+        categoria_id: params.categoria_id,
+        equipo_id: params.equipo_id,
+        jugador_id: jugadorId,
+        dni,
+        nombre,
+        apellido,
+        fecha_nacimiento: params.jugador.fecha_nacimiento,
+        telefono,
+      });
+    });
+  };
+
   try {
-    await deleteDoc(doc(db, 'planteles_jugadores', plantelId));
+    await runCreateTx(true);
+    return plantelId;
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Conflicto de DNI') ||
+        error.message.includes('ya figura en el plantel'))
+    ) {
+      throw error;
+    }
+
+    // If `jugadores/{jugadorId}` already existed in the global registry (from another
+    // category/tournament), delegates cannot update it; retry reusing it without reading PII.
+    if (isPermissionDeniedError(error)) {
+      try {
+        await runCreateTx(false);
+        return plantelId;
+      } catch (retryError) {
+        if (
+          retryError instanceof Error &&
+          (retryError.message.includes('Conflicto de DNI') ||
+            retryError.message.includes('ya figura en el plantel'))
+        ) {
+          throw retryError;
+        }
+        if (isPermissionDeniedError(retryError)) {
+          throw new Error(
+            'No se pudo inscribir al jugador: verificá que el plazo de la lista de buena fe siga abierto y que tu cuenta de delegado esté activa.'
+          );
+        }
+        handleFirestoreError(retryError, OperationType.CREATE, `planteles_jugadores/${plantelId}`);
+      }
+    }
+
+    handleFirestoreError(error, OperationType.CREATE, `planteles_jugadores/${plantelId}`);
+  }
+}
+
+export async function removePlantelJugador(
+  plantelId: string,
+  options?: { deletePrivateMirror?: boolean }
+): Promise<void> {
+  const path = `planteles_jugadores/${plantelId}`;
+  const shouldDeletePrivate = options?.deletePrivateMirror ?? true;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'planteles_jugadores', plantelId));
+    if (shouldDeletePrivate) {
+      batch.delete(doc(db, 'planteles_privado', plantelId));
+    }
+    await batch.commit();
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      throw new Error(
+        'No se pudo quitar al jugador: el plazo de la lista de buena fe ya venció o no tenés permisos.'
+      );
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -685,83 +1199,164 @@ export async function deletePartido(partidoId: string): Promise<void> {
 }
 
 // -----------------------------------------------------------------------------
-// Automatic Privacy Migration (Legacy Raw-DNI Docs -> Opaque Hash IDs)
+// Automatic Privacy & Schema Migration (Admin-only)
+// 1. Upgrades legacy raw-DNI or SHA-256 IDs to PBKDF2-HMAC-SHA256 `jug_<20-hex>`.
+// 2. Backfills team-scoped `planteles_privado` docs for delegates.
+// 3. Converts string `torneos.fecha_limite_lista` to Firestore Timestamp.
 // -----------------------------------------------------------------------------
 export async function migrateLegacyDniRecords(): Promise<number> {
   try {
-    const [jugadoresSnap, plantelesSnap] = await Promise.all([
-      getDocs(query(collection(db, 'jugadores'), limit(500))),
-      getDocs(query(collection(db, 'planteles_jugadores'), limit(500))),
-    ]);
+    const [torneosSnap, inscripcionesSnap, jugadoresSnap, plantelesSnap, privadosSnap] =
+      await Promise.all([
+        getDocs(query(collection(db, 'torneos'), limit(100))),
+        getDocs(query(collection(db, 'inscripciones_equipos'), limit(300))),
+        getDocs(query(collection(db, 'jugadores'), limit(500))),
+        getDocs(query(collection(db, 'planteles_jugadores'), limit(500))),
+        getDocs(query(collection(db, 'planteles_privado'), limit(500))),
+      ]);
 
-    const legacyJugadores = jugadoresSnap.docs.filter((d) => !isValidJugadorId(d.id));
-    const legacyPlanteles = plantelesSnap.docs.filter((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return (
-        typeof data.jugador_id !== 'string' ||
-        !isValidJugadorId(data.jugador_id) ||
-        typeof data.nombre_completo !== 'string'
-      );
-    });
-
-    if (legacyJugadores.length === 0 && legacyPlanteles.length === 0) {
-      return 0;
+    const equipoIdByInscripcion = new Map<string, string>();
+    for (const d of inscripcionesSnap.docs) {
+      const ins = d.data() as Partial<InscripcionEquipo>;
+      if (ins.equipo_id) {
+        equipoIdByInscripcion.set(d.id, ins.equipo_id);
+      }
     }
 
     const batch = writeBatch(db);
-    const existingJugadorIds = new Set(jugadoresSnap.docs.map((d) => d.id));
+    let mutations = 0;
 
-    for (const d of legacyJugadores) {
-      const data = d.data() as Omit<Jugador, 'id'>;
-      const cleanDni = normalizeDni(data.dni || d.id);
-      if (isValidDni(cleanDni)) {
-        const newId = makeJugadorIdFromDni(cleanDni);
-        if (!existingJugadorIds.has(newId)) {
-          batch.set(doc(db, 'jugadores', newId), {
-            dni: cleanDni,
-            nombre: data.nombre,
-            apellido: data.apellido,
-            fecha_nacimiento: data.fecha_nacimiento,
-            telefono: data.telefono ?? null,
-          });
-          existingJugadorIds.add(newId);
-        }
+    // 1. Migrate string `fecha_limite_lista` -> Timestamp
+    for (const d of torneosSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      if (typeof data.fecha_limite_lista === 'string') {
+        const parsed = new Date(data.fecha_limite_lista);
+        batch.update(d.ref, {
+          fecha_limite_lista: Number.isNaN(parsed.getTime()) ? null : Timestamp.fromDate(parsed),
+        });
+        mutations += 1;
       }
-      batch.delete(d.ref);
     }
 
-    for (const d of legacyPlanteles) {
+    // 2. Migrate jugadores IDs to PBKDF2-HMAC-SHA256
+    const oldToNewJugadorId = new Map<string, string>();
+    const jugadorDataByNewId = new Map<string, Omit<Jugador, 'id'>>();
+    const existingJugadorIds = new Set(jugadoresSnap.docs.map((d) => d.id));
+
+    for (const d of jugadoresSnap.docs) {
+      const data = d.data() as Omit<Jugador, 'id'>;
+      const cleanDni = normalizeDni(data.dni || d.id);
+      if (!isValidDni(cleanDni)) continue;
+      const expectedId = await deriveJugadorIdFromDni(cleanDni);
+      const normalizedJugador: Omit<Jugador, 'id'> = {
+        dni: cleanDni,
+        nombre: data.nombre,
+        apellido: data.apellido,
+        fecha_nacimiento: data.fecha_nacimiento,
+        telefono: data.telefono ?? null,
+      };
+      jugadorDataByNewId.set(expectedId, normalizedJugador);
+      oldToNewJugadorId.set(d.id, expectedId);
+
+      if (d.id !== expectedId) {
+        if (!existingJugadorIds.has(expectedId)) {
+          batch.set(doc(db, 'jugadores', expectedId), normalizedJugador);
+          existingJugadorIds.add(expectedId);
+        }
+        batch.delete(d.ref);
+        mutations += 1;
+      }
+    }
+
+    // 3. Migrate planteles_jugadores & backfill planteles_privado
+    const existingPrivadoIds = new Set(privadosSnap.docs.map((d) => d.id));
+    const validPrivadoIds = new Set<string>();
+
+    for (const d of plantelesSnap.docs) {
       const data = d.data() as Partial<PlantelJugador> & {
         jugador_nombre?: string;
         jugador_apellido?: string;
       };
-      const rawId = String(data.jugador_id ?? '');
-      const newJugadorId = isValidJugadorId(rawId)
-        ? rawId
-        : isValidDni(normalizeDni(rawId))
-          ? makeJugadorIdFromDni(rawId)
-          : null;
+      if (!data.categoria_id || !data.inscripcion_equipo_id) continue;
 
-      if (newJugadorId && data.categoria_id && data.inscripcion_equipo_id) {
-        const newPlantelId = makePlantelId(data.categoria_id, newJugadorId);
-        const nombreCompleto =
-          data.nombre_completo ||
-          formatNombreCompleto(data.jugador_nombre ?? '', data.jugador_apellido ?? '');
+      const rawId = String(data.jugador_id ?? '');
+      let newJugadorId = oldToNewJugadorId.get(rawId) ?? null;
+      if (!newJugadorId && isValidDni(normalizeDni(rawId))) {
+        newJugadorId = await deriveJugadorIdFromDni(normalizeDni(rawId));
+      }
+      if (!newJugadorId && isValidJugadorId(rawId)) {
+        newJugadorId = rawId;
+      }
+      if (!newJugadorId) continue;
+
+      const newPlantelId = makePlantelId(data.categoria_id, newJugadorId);
+      const jugInfo = jugadorDataByNewId.get(newJugadorId);
+      const nombreCompleto =
+        data.nombre_completo ||
+        (jugInfo
+          ? formatNombreCompleto(jugInfo.nombre, jugInfo.apellido)
+          : formatNombreCompleto(data.jugador_nombre ?? '', data.jugador_apellido ?? '')) ||
+        'Jugador';
+
+      const needsPlantelRewrite =
+        d.id !== newPlantelId ||
+        data.jugador_id !== newJugadorId ||
+        typeof data.nombre_completo !== 'string';
+
+      if (needsPlantelRewrite) {
         batch.set(doc(db, 'planteles_jugadores', newPlantelId), {
           inscripcion_equipo_id: data.inscripcion_equipo_id,
           categoria_id: data.categoria_id,
           jugador_id: newJugadorId,
-          nombre_completo: nombreCompleto || 'Jugador',
+          nombre_completo: nombreCompleto,
           dorsal: typeof data.dorsal === 'number' ? data.dorsal : 0,
           es_confederado: Boolean(data.es_confederado),
           habilitado: data.habilitado ?? true,
         });
+        if (d.id !== newPlantelId) {
+          batch.delete(d.ref);
+        }
+        mutations += 1;
       }
-      batch.delete(d.ref);
+
+      const equipoId = equipoIdByInscripcion.get(data.inscripcion_equipo_id);
+      if (equipoId && jugInfo) {
+        validPrivadoIds.add(newPlantelId);
+        if (!existingPrivadoIds.has(newPlantelId)) {
+          batch.set(doc(db, 'planteles_privado', newPlantelId), {
+            inscripcion_equipo_id: data.inscripcion_equipo_id,
+            categoria_id: data.categoria_id,
+            equipo_id: equipoId,
+            jugador_id: newJugadorId,
+            dni: jugInfo.dni,
+            nombre: jugInfo.nombre,
+            apellido: jugInfo.apellido,
+            fecha_nacimiento: jugInfo.fecha_nacimiento,
+            telefono: jugInfo.telefono ?? null,
+          });
+          existingPrivadoIds.add(newPlantelId);
+          mutations += 1;
+        }
+      }
+    }
+
+    // Remove orphaned stale planteles_privado IDs left behind after re-hashing
+    for (const d of privadosSnap.docs) {
+      if (validPrivadoIds.size > 0 && !validPrivadoIds.has(d.id)) {
+        const data = d.data() as Partial<PlantelJugadorPrivado>;
+        if (data.jugador_id && oldToNewJugadorId.get(data.jugador_id) !== data.jugador_id) {
+          batch.delete(d.ref);
+          mutations += 1;
+        }
+      }
+    }
+
+    if (mutations === 0) {
+      return 0;
     }
 
     await batch.commit();
-    return legacyJugadores.length + legacyPlanteles.length;
+    return mutations;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'privacy_migration');
   }
@@ -781,8 +1376,11 @@ export async function seedDatabaseFromSpec(): Promise<{
   const batch = writeBatch(db);
 
   for (const t of seed.torneos) {
-    const { id, ...data } = t;
-    batch.set(doc(db, 'torneos', id), data);
+    const { id, fecha_limite_lista, ...rest } = t;
+    batch.set(doc(db, 'torneos', id), {
+      ...rest,
+      fecha_limite_lista: toFirestoreTimestampOrNull(fecha_limite_lista),
+    });
   }
   for (const c of seed.categorias) {
     const { id, ...data } = c;
@@ -807,6 +1405,10 @@ export async function seedDatabaseFromSpec(): Promise<{
   for (const p of seed.planteles) {
     const { id, ...data } = p;
     batch.set(doc(db, 'planteles_jugadores', id), data);
+  }
+  for (const priv of seed.plantelesPrivado) {
+    const { id, ...data } = priv;
+    batch.set(doc(db, 'planteles_privado', id), data);
   }
   for (const m of seed.partidos) {
     const { id, ...data } = m;
