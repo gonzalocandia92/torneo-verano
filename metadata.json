@@ -1,0 +1,5 @@
+{
+  "name": "LigaBase — Torneos de Básquet",
+  "description": "Plataforma web mobile-first multi-torneo para gestionar y consultar torneos de básquet: fixture, tabla de posiciones dinámica y planteles con control de confederados.",
+  "requestFramePermissions": []
+}

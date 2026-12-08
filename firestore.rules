@@ -1,0 +1,420 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Security Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDni(dni) {
+      return dni is string && dni.size() >= 6 && dni.size() <= 12 && dni.matches('^[0-9]{6,12}$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 80 && slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$');
+    }
+
+    function isValidDate(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalId(data, key) {
+      return !(key in data) || data[key] == null || isValidId(data[key]);
+    }
+
+    function isOptionalIntRange(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'gonzaloismael.cg@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified()
+        && exists(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid))
+        && get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data.rol == 'admin'
+        && get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data.activo == true
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidTorneo(data) {
+      return data.keys().hasAll([
+          'nombre', 'slug', 'fecha_inicio', 'fecha_fin', 'estado',
+          'pts_victoria', 'pts_derrota', 'pts_wo'
+        ])
+        && data.keys().hasOnly([
+          'nombre', 'slug', 'fecha_inicio', 'fecha_fin', 'fecha_limite_lista',
+          'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url'
+        ])
+        && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 120
+        && isValidSlug(data.slug)
+        && isValidDate(data.fecha_inicio)
+        && isValidDate(data.fecha_fin)
+        && isOptionalString(data, 'fecha_limite_lista', 40)
+        && data.estado in ['borrador', 'inscripcion', 'en_curso', 'finalizado']
+        && data.pts_victoria is int && data.pts_victoria >= 0 && data.pts_victoria <= 10
+        && data.pts_derrota is int && data.pts_derrota >= 0 && data.pts_derrota <= 10
+        && data.pts_wo is int && data.pts_wo >= 0 && data.pts_wo <= 10
+        && isOptionalString(data, 'logo_url', 500);
+    }
+
+    function isValidCategoria(data) {
+      return data.keys().hasAll(['torneo_id', 'nombre', 'formato'])
+        && data.keys().hasOnly(['torneo_id', 'nombre', 'formato'])
+        && isValidId(data.torneo_id)
+        && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 80
+        && data.formato in ['todos_contra_todos', 'zonas_y_playoffs'];
+    }
+
+    function isValidZona(data) {
+      return data.keys().hasAll(['categoria_id', 'nombre'])
+        && data.keys().hasOnly(['categoria_id', 'nombre'])
+        && isValidId(data.categoria_id)
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 60;
+    }
+
+    function isValidEquipo(data) {
+      return data.keys().hasAll(['nombre', 'nombre_corto', 'color_primario'])
+        && data.keys().hasOnly(['nombre', 'nombre_corto', 'escudo_url', 'color_primario'])
+        && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 100
+        && data.nombre_corto is string && data.nombre_corto.size() >= 2 && data.nombre_corto.size() <= 10
+        && isOptionalString(data, 'escudo_url', 500)
+        && isValidHexColor(data.color_primario);
+    }
+
+    function isValidJugador(data, jugadorId) {
+      return data.keys().hasAll(['dni', 'nombre', 'apellido', 'fecha_nacimiento'])
+        && data.keys().hasOnly(['dni', 'nombre', 'apellido', 'fecha_nacimiento', 'telefono'])
+        && isValidDni(data.dni)
+        && data.dni == jugadorId
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 80
+        && data.apellido is string && data.apellido.size() >= 1 && data.apellido.size() <= 80
+        && isValidDate(data.fecha_nacimiento)
+        && isOptionalString(data, 'telefono', 30);
+    }
+
+    function isValidInscripcionEquipo(data, inscripcionId) {
+      return data.keys().hasAll(['categoria_id', 'equipo_id', 'estado'])
+        && data.keys().hasOnly(['categoria_id', 'zona_id', 'equipo_id', 'estado', 'monto_inscripcion_pactado'])
+        && isValidId(data.categoria_id)
+        && isOptionalId(data, 'zona_id')
+        && isValidId(data.equipo_id)
+        && inscripcionId == (data.categoria_id + '__' + data.equipo_id)
+        && data.estado in ['pendiente', 'aprobado', 'baja']
+        && (!('monto_inscripcion_pactado' in data) || data.monto_inscripcion_pactado == null || (data.monto_inscripcion_pactado is number && data.monto_inscripcion_pactado >= 0 && data.monto_inscripcion_pactado <= 100000000));
+    }
+
+    function isValidPlantelJugador(data, plantelId) {
+      return data.keys().hasAll([
+          'inscripcion_equipo_id', 'categoria_id', 'jugador_id',
+          'jugador_nombre', 'jugador_apellido', 'dorsal', 'es_confederado', 'habilitado'
+        ])
+        && data.keys().hasOnly([
+          'inscripcion_equipo_id', 'categoria_id', 'jugador_id',
+          'jugador_nombre', 'jugador_apellido', 'dorsal', 'es_confederado', 'habilitado'
+        ])
+        && isValidId(data.inscripcion_equipo_id)
+        && isValidId(data.categoria_id)
+        && isValidDni(data.jugador_id)
+        && plantelId == (data.categoria_id + '__' + data.jugador_id)
+        && data.jugador_nombre is string && data.jugador_nombre.size() >= 1 && data.jugador_nombre.size() <= 80
+        && data.jugador_apellido is string && data.jugador_apellido.size() >= 1 && data.jugador_apellido.size() <= 80
+        && data.dorsal is int && data.dorsal >= 0 && data.dorsal <= 99
+        && data.es_confederado is bool
+        && data.habilitado is bool;
+    }
+
+    function isValidParciales(parciales) {
+      return parciales == null || (
+        parciales is map
+        && parciales.keys().hasAll(['local', 'visitante'])
+        && parciales.keys().hasOnly(['local', 'visitante'])
+        && parciales.local is list
+        && parciales.visitante is list
+        && parciales.local.size() >= 1 && parciales.local.size() <= 8
+        && parciales.visitante.size() == parciales.local.size()
+        && parciales.local[0] is int && parciales.local[0] >= 0 && parciales.local[0] <= 100
+        && parciales.visitante[0] is int && parciales.visitante[0] >= 0 && parciales.visitante[0] <= 100
+      );
+    }
+
+    function isValidPartidoScoreState(data) {
+      return (data.estado in ['programado', 'postergado'])
+        || (data.estado == 'finalizado'
+            && data.puntos_local is int && data.puntos_visitante is int
+            && data.puntos_local >= 0 && data.puntos_visitante >= 0
+            && data.puntos_local != data.puntos_visitante)
+        || (data.estado in ['wo_local', 'wo_visitante']
+            && data.puntos_local is int && data.puntos_visitante is int
+            && data.puntos_local >= 0 && data.puntos_visitante >= 0
+            && data.puntos_local != data.puntos_visitante)
+        || (data.estado == 'en_vivo');
+    }
+
+    function isValidPartido(data) {
+      return data.keys().hasAll([
+          'categoria_id', 'fase', 'numero_fecha',
+          'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado'
+        ])
+        && data.keys().hasOnly([
+          'categoria_id', 'zona_id', 'fase', 'numero_fecha', 'orden_llave',
+          'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado',
+          'puntos_local', 'puntos_visitante', 'parciales_json',
+          'cuarto_actual', 'faltas_equipo_local', 'faltas_equipo_visitante',
+          'tiempos_muertos_local', 'tiempos_muertos_visitante'
+        ])
+        && isValidId(data.categoria_id)
+        && isOptionalId(data, 'zona_id')
+        && data.fase in ['regular', 'octavos', 'cuartos', 'semis', 'final', 'tercer_puesto']
+        && data.numero_fecha is int && data.numero_fecha >= 1 && data.numero_fecha <= 100
+        && isOptionalIntRange(data, 'orden_llave', 1, 64)
+        && isValidId(data.local_id)
+        && isValidId(data.visitante_id)
+        && data.local_id != data.visitante_id
+        && data.fecha_hora is string && data.fecha_hora.size() >= 10 && data.fecha_hora.size() <= 40
+        && data.cancha is string && data.cancha.size() >= 1 && data.cancha.size() <= 80
+        && data.estado in ['programado', 'en_vivo', 'finalizado', 'postergado', 'wo_local', 'wo_visitante']
+        && isOptionalIntRange(data, 'puntos_local', 0, 300)
+        && isOptionalIntRange(data, 'puntos_visitante', 0, 300)
+        && (!('parciales_json' in data) || isValidParciales(data.parciales_json))
+        && isOptionalIntRange(data, 'cuarto_actual', 1, 10)
+        && isOptionalIntRange(data, 'faltas_equipo_local', 0, 50)
+        && isOptionalIntRange(data, 'faltas_equipo_visitante', 0, 50)
+        && isOptionalIntRange(data, 'tiempos_muertos_local', 0, 20)
+        && isOptionalIntRange(data, 'tiempos_muertos_visitante', 0, 20)
+        && isValidPartidoScoreState(data);
+    }
+
+    function isValidPerfilUsuario(data) {
+      return data.keys().hasAll(['email', 'nombre', 'rol', 'activo'])
+        && data.keys().hasOnly(['email', 'nombre', 'rol', 'equipo_id', 'activo'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
+        && data.rol in ['admin', 'delegado', 'planillero']
+        && isOptionalId(data, 'equipo_id')
+        && data.activo is bool;
+    }
+
+    function isValidBootstrap(data) {
+      return data.keys().hasAll(['firstAdminUid', 'initialized'])
+        && data.keys().hasOnly(['firstAdminUid', 'initialized'])
+        && isValidId(data.firstAdminUid)
+        && data.initialized == true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Public Read + Admin Write Tournament Collections
+    // -------------------------------------------------------------------------
+    match /torneos/{torneoId} {
+      allow get: if isValidId(torneoId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(torneoId) && isValidTorneo(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(torneoId) && isValidTorneo(incoming()) && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nombre', 'slug', 'fecha_inicio', 'fecha_fin', 'fecha_limite_lista',
+          'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url'
+        ]);
+      allow delete: if isVerified() && isValidId(torneoId) && isAdmin();
+    }
+
+    match /categorias/{categoriaId} {
+      allow get: if isValidId(categoriaId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(categoriaId) && isValidCategoria(incoming()) && isAdmin()
+        && (exists(/databases/$(database)/documents/torneos/$(incoming().torneo_id))
+            || existsAfter(/databases/$(database)/documents/torneos/$(incoming().torneo_id)));
+      allow update: if isVerified() && isValidId(categoriaId) && isValidCategoria(incoming()) && isAdmin()
+        && incoming().torneo_id == existing().torneo_id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'formato']);
+      allow delete: if isVerified() && isValidId(categoriaId) && isAdmin();
+    }
+
+    match /zonas/{zonaId} {
+      allow get: if isValidId(zonaId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(zonaId) && isValidZona(incoming()) && isAdmin()
+        && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
+            || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)));
+      allow update: if isVerified() && isValidId(zonaId) && isValidZona(incoming()) && isAdmin()
+        && incoming().categoria_id == existing().categoria_id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nombre']);
+      allow delete: if isVerified() && isValidId(zonaId) && isAdmin();
+    }
+
+    match /equipos/{equipoId} {
+      allow get: if isValidId(equipoId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(equipoId) && isValidEquipo(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(equipoId) && isValidEquipo(incoming()) && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nombre', 'nombre_corto', 'escudo_url', 'color_primario'
+        ]);
+      allow delete: if isVerified() && isValidId(equipoId) && isAdmin();
+    }
+
+    match /inscripciones_equipos/{inscripcionId} {
+      allow get: if isValidId(inscripcionId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(inscripcionId)
+        && isValidInscripcionEquipo(incoming(), inscripcionId) && isAdmin()
+        && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
+            || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
+        && (exists(/databases/$(database)/documents/equipos/$(incoming().equipo_id))
+            || existsAfter(/databases/$(database)/documents/equipos/$(incoming().equipo_id)));
+      allow update: if isVerified() && isValidId(inscripcionId)
+        && isValidInscripcionEquipo(incoming(), inscripcionId) && isAdmin()
+        && incoming().categoria_id == existing().categoria_id
+        && incoming().equipo_id == existing().equipo_id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'zona_id', 'estado', 'monto_inscripcion_pactado'
+        ]);
+      allow delete: if isVerified() && isValidId(inscripcionId) && isAdmin();
+    }
+
+    match /planteles_jugadores/{plantelId} {
+      allow get: if isValidId(plantelId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(plantelId)
+        && isValidPlantelJugador(incoming(), plantelId) && isAdmin()
+        && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id))
+            || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().inscripcion_equipo_id)))
+        && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
+            || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
+        && (exists(/databases/$(database)/documents/jugadores/$(incoming().jugador_id))
+            || existsAfter(/databases/$(database)/documents/jugadores/$(incoming().jugador_id)));
+      allow update: if isVerified() && isValidId(plantelId)
+        && isValidPlantelJugador(incoming(), plantelId) && isAdmin()
+        && incoming().categoria_id == existing().categoria_id
+        && incoming().jugador_id == existing().jugador_id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'inscripcion_equipo_id', 'jugador_nombre', 'jugador_apellido',
+          'dorsal', 'es_confederado', 'habilitado'
+        ]);
+      allow delete: if isVerified() && isValidId(plantelId) && isAdmin();
+    }
+
+    match /partidos/{partidoId} {
+      allow get: if isValidId(partidoId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(partidoId) && isValidPartido(incoming()) && isAdmin()
+        && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
+            || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
+        && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id))
+            || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id)))
+        && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().visitante_id))
+            || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().visitante_id)));
+      allow update: if isVerified() && isValidId(partidoId) && isValidPartido(incoming()) && isAdmin()
+        && incoming().categoria_id == existing().categoria_id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'zona_id', 'fase', 'numero_fecha', 'orden_llave',
+          'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado',
+          'puntos_local', 'puntos_visitante', 'parciales_json',
+          'cuarto_actual', 'faltas_equipo_local', 'faltas_equipo_visitante',
+          'tiempos_muertos_local', 'tiempos_muertos_visitante'
+        ]);
+      allow delete: if isVerified() && isValidId(partidoId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Strict PII-Isolated Collections (Admin / Owner Only)
+    // -------------------------------------------------------------------------
+    match /jugadores/{jugadorId} {
+      allow get: if isValidDni(jugadorId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidDni(jugadorId) && isValidJugador(incoming(), jugadorId) && isAdmin();
+      allow update: if isVerified() && isValidDni(jugadorId) && isValidJugador(incoming(), jugadorId) && isAdmin()
+        && incoming().dni == existing().dni
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nombre', 'apellido', 'fecha_nacimiento', 'telefono'
+        ]);
+      allow delete: if isVerified() && isValidDni(jugadorId) && isAdmin();
+    }
+
+    match /perfiles_usuario/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidPerfilUsuario(incoming()) && (
+        isAdmin()
+        || (
+          request.auth.uid == uid
+          && incoming().email == request.auth.token.email
+          && incoming().rol == 'admin'
+          && incoming().activo == true
+          && !exists(/databases/$(database)/documents/system_config/bootstrap)
+          && existsAfter(/databases/$(database)/documents/system_config/bootstrap)
+          && getAfter(/databases/$(database)/documents/system_config/bootstrap).data.firstAdminUid == request.auth.uid
+        )
+        || (
+          isBootstrapAdmin()
+          && request.auth.uid == uid
+          && incoming().email == request.auth.token.email
+          && incoming().rol == 'admin'
+          && incoming().activo == true
+        )
+      );
+      allow update: if isVerified() && isValidId(uid) && isValidPerfilUsuario(incoming()) && (
+        (
+          isAdmin()
+          && incoming().email == existing().email
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rol', 'equipo_id', 'activo'])
+        )
+        || (
+          request.auth.uid == uid
+          && incoming().email == existing().email
+          && incoming().rol == existing().rol
+          && incoming().activo == existing().activo
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nombre'])
+        )
+      );
+      allow delete: if isVerified() && isValidId(uid) && isAdmin();
+    }
+
+    match /system_config/{docId} {
+      allow get: if docId == 'bootstrap' && isSignedIn();
+      allow list: if false;
+      allow create: if docId == 'bootstrap'
+        && isVerified()
+        && isValidBootstrap(incoming())
+        && incoming().firstAdminUid == request.auth.uid
+        && !exists(/databases/$(database)/documents/system_config/bootstrap);
+      allow update, delete: if false;
+    }
+  }
+}

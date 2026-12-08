@@ -1,0 +1,439 @@
+{
+  "entities": {
+    "Torneo": {
+      "title": "Torneo",
+      "description": "Edición de un torneo de básquet con configuración de puntuación FIBA.",
+      "type": "object",
+      "properties": {
+        "nombre": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Nombre del torneo"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "description": "Identificador URL único"
+        },
+        "fecha_inicio": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Fecha de inicio YYYY-MM-DD"
+        },
+        "fecha_fin": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Fecha de finalización YYYY-MM-DD"
+        },
+        "fecha_limite_lista": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Timestamp opcional para Fase 2 (nullable)"
+        },
+        "estado": {
+          "type": "string",
+          "enum": ["borrador", "inscripcion", "en_curso", "finalizado"],
+          "description": "Estado del torneo"
+        },
+        "pts_victoria": {
+          "type": "integer",
+          "description": "Puntos por victoria (default 2)"
+        },
+        "pts_derrota": {
+          "type": "integer",
+          "description": "Puntos por derrota jugada (default 1)"
+        },
+        "pts_wo": {
+          "type": "integer",
+          "description": "Puntos por derrota por W.O. (default 0)"
+        },
+        "logo_url": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "URL opcional del logo"
+        }
+      },
+      "required": [
+        "nombre",
+        "slug",
+        "fecha_inicio",
+        "fecha_fin",
+        "estado",
+        "pts_victoria",
+        "pts_derrota",
+        "pts_wo"
+      ]
+    },
+    "Categoria": {
+      "title": "Categoria",
+      "description": "Categoría competitiva dentro de un torneo.",
+      "type": "object",
+      "properties": {
+        "torneo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nombre": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "formato": {
+          "type": "string",
+          "enum": ["todos_contra_todos", "zonas_y_playoffs"]
+        }
+      },
+      "required": ["torneo_id", "nombre", "formato"]
+    },
+    "Zona": {
+      "title": "Zona",
+      "description": "Zona o grupo de competencia dentro de una categoría.",
+      "type": "object",
+      "properties": {
+        "categoria_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nombre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        }
+      },
+      "required": ["categoria_id", "nombre"]
+    },
+    "Equipo": {
+      "title": "Equipo",
+      "description": "Equipo del padrón global reutilizable entre torneos.",
+      "type": "object",
+      "properties": {
+        "nombre": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "nombre_corto": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 10
+        },
+        "escudo_url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "color_primario": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        }
+      },
+      "required": ["nombre", "nombre_corto", "color_primario"]
+    },
+    "Jugador": {
+      "title": "Jugador",
+      "description": "Persona del padrón global identificada de forma única por DNI (PII restringido a Admin).",
+      "type": "object",
+      "properties": {
+        "dni": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[0-9]{6,12}$"
+        },
+        "nombre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "apellido": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fecha_nacimiento": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "telefono": {
+          "type": "string",
+          "maxLength": 30
+        }
+      },
+      "required": ["dni", "nombre", "apellido", "fecha_nacimiento"]
+    },
+    "InscripcionEquipo": {
+      "title": "InscripcionEquipo",
+      "description": "Inscripción de un equipo en una categoría y zona con unicidad (categoria_id, equipo_id).",
+      "type": "object",
+      "properties": {
+        "categoria_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zona_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "equipo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "estado": {
+          "type": "string",
+          "enum": ["pendiente", "aprobado", "baja"]
+        },
+        "monto_inscripcion_pactado": {
+          "type": "number"
+        }
+      },
+      "required": ["categoria_id", "equipo_id", "estado"]
+    },
+    "PlantelJugador": {
+      "title": "PlantelJugador",
+      "description": "Lista de Buena Fe por torneo/categoría (vista pública sin PII; unicidad por categoria_id y jugador_id).",
+      "type": "object",
+      "properties": {
+        "inscripcion_equipo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoria_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jugador_id": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[0-9]{6,12}$"
+        },
+        "jugador_nombre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "jugador_apellido": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dorsal": {
+          "type": "integer"
+        },
+        "es_confederado": {
+          "type": "boolean"
+        },
+        "habilitado": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "inscripcion_equipo_id",
+        "categoria_id",
+        "jugador_id",
+        "jugador_nombre",
+        "jugador_apellido",
+        "dorsal",
+        "es_confederado",
+        "habilitado"
+      ]
+    },
+    "Partido": {
+      "title": "Partido",
+      "description": "Partido del fixture con marcador final y parciales por cuarto opcionales.",
+      "type": "object",
+      "properties": {
+        "categoria_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zona_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "fase": {
+          "type": "string",
+          "enum": ["regular", "octavos", "cuartos", "semis", "final", "tercer_puesto"]
+        },
+        "numero_fecha": {
+          "type": "integer"
+        },
+        "orden_llave": {
+          "type": "integer"
+        },
+        "local_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitante_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fecha_hora": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "cancha": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "estado": {
+          "type": "string",
+          "enum": ["programado", "en_vivo", "finalizado", "postergado", "wo_local", "wo_visitante"]
+        },
+        "puntos_local": {
+          "type": "integer"
+        },
+        "puntos_visitante": {
+          "type": "integer"
+        },
+        "parciales_json": {
+          "type": "object"
+        },
+        "cuarto_actual": {
+          "type": "integer"
+        },
+        "faltas_equipo_local": {
+          "type": "integer"
+        },
+        "faltas_equipo_visitante": {
+          "type": "integer"
+        },
+        "tiempos_muertos_local": {
+          "type": "integer"
+        },
+        "tiempos_muertos_visitante": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "categoria_id",
+        "fase",
+        "numero_fecha",
+        "local_id",
+        "visitante_id",
+        "fecha_hora",
+        "cancha",
+        "estado"
+      ]
+    },
+    "PerfilUsuario": {
+      "title": "PerfilUsuario",
+      "description": "Perfil de usuario autenticado con rol RBAC (PII restringido al propio usuario o Admin).",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "nombre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "rol": {
+          "type": "string",
+          "enum": ["admin", "delegado", "planillero"]
+        },
+        "equipo_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "activo": {
+          "type": "boolean"
+        }
+      },
+      "required": ["email", "nombre", "rol", "activo"]
+    },
+    "SystemBootstrap": {
+      "title": "SystemBootstrap",
+      "description": "Documento centinela para registrar al primer administrador inicial una única vez.",
+      "type": "object",
+      "properties": {
+        "firstAdminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "initialized": {
+          "type": "boolean"
+        }
+      },
+      "required": ["firstAdminUid", "initialized"]
+    }
+  },
+  "firestore": {
+    "/torneos/{torneoId}": {
+      "schema": { "$ref": "#/entities/Torneo" },
+      "description": "Torneos de básquet (lectura pública, escritura Admin)."
+    },
+    "/categorias/{categoriaId}": {
+      "schema": { "$ref": "#/entities/Categoria" },
+      "description": "Categorías por torneo (lectura pública, escritura Admin)."
+    },
+    "/zonas/{zonaId}": {
+      "schema": { "$ref": "#/entities/Zona" },
+      "description": "Zonas por categoría (lectura pública, escritura Admin)."
+    },
+    "/equipos/{equipoId}": {
+      "schema": { "$ref": "#/entities/Equipo" },
+      "description": "Padrón global de equipos (lectura pública, escritura Admin)."
+    },
+    "/jugadores/{jugadorId}": {
+      "schema": { "$ref": "#/entities/Jugador" },
+      "description": "Padrón global de jugadores indexado por DNI (PII: lectura y escritura solo Admin)."
+    },
+    "/inscripciones_equipos/{inscripcionId}": {
+      "schema": { "$ref": "#/entities/InscripcionEquipo" },
+      "description": "Inscripciones de equipos con ID compuesto categoria_id__equipo_id (lectura pública, escritura Admin)."
+    },
+    "/planteles_jugadores/{plantelId}": {
+      "schema": { "$ref": "#/entities/PlantelJugador" },
+      "description": "Planteles públicos sin PII con ID compuesto categoria_id__jugador_id (lectura pública, escritura Admin)."
+    },
+    "/partidos/{partidoId}": {
+      "schema": { "$ref": "#/entities/Partido" },
+      "description": "Fixture y resultados por categoría/zona (lectura pública, escritura Admin)."
+    },
+    "/perfiles_usuario/{uid}": {
+      "schema": { "$ref": "#/entities/PerfilUsuario" },
+      "description": "Perfiles RBAC de usuarios (lectura dueño o Admin, escritura controlada)."
+    },
+    "/system_config/{docId}": {
+      "schema": { "$ref": "#/entities/SystemBootstrap" },
+      "description": "Centinela de inicialización del primer administrador."
+    }
+  }
+}

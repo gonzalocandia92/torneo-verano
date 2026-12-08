@@ -1,0 +1,146 @@
+export type TorneoEstado = 'borrador' | 'inscripcion' | 'en_curso' | 'finalizado';
+export type CategoriaFormato = 'todos_contra_todos' | 'zonas_y_playoffs';
+export type InscripcionEstado = 'pendiente' | 'aprobado' | 'baja';
+export type PartidoFase =
+  | 'regular'
+  | 'octavos'
+  | 'cuartos'
+  | 'semis'
+  | 'final'
+  | 'tercer_puesto';
+export type PartidoEstado =
+  | 'programado'
+  | 'en_vivo'
+  | 'finalizado'
+  | 'postergado'
+  | 'wo_local'
+  | 'wo_visitante';
+export type UsuarioRol = 'admin' | 'delegado' | 'planillero';
+
+export interface ParcialesPartido {
+  local: number[];
+  visitante: number[];
+}
+
+export interface Torneo {
+  id: string;
+  nombre: string;
+  slug: string;
+  fecha_inicio: string;
+  fecha_fin: string;
+  fecha_limite_lista: string | null;
+  estado: TorneoEstado;
+  pts_victoria: number;
+  pts_derrota: number;
+  pts_wo: number;
+  logo_url: string | null;
+}
+
+export interface Categoria {
+  id: string;
+  torneo_id: string;
+  nombre: string;
+  formato: CategoriaFormato;
+}
+
+export interface Zona {
+  id: string;
+  categoria_id: string;
+  nombre: string;
+}
+
+export interface Equipo {
+  id: string;
+  nombre: string;
+  nombre_corto: string;
+  escudo_url: string | null;
+  color_primario: string;
+}
+
+export interface Jugador {
+  id: string; // Normalized DNI (digits only)
+  dni: string;
+  nombre: string;
+  apellido: string;
+  fecha_nacimiento: string;
+  telefono: string | null;
+}
+
+export interface InscripcionEquipo {
+  id: string; // `${categoria_id}__${equipo_id}`
+  categoria_id: string;
+  zona_id: string | null;
+  equipo_id: string;
+  estado: InscripcionEstado;
+  monto_inscripcion_pactado: number;
+}
+
+export interface PlantelJugador {
+  id: string; // `${categoria_id}__${jugador_id}`
+  inscripcion_equipo_id: string;
+  categoria_id: string;
+  jugador_id: string; // Normalized DNI
+  jugador_nombre: string;
+  jugador_apellido: string;
+  dorsal: number;
+  es_confederado: boolean;
+  habilitado: boolean;
+}
+
+export interface Partido {
+  id: string;
+  categoria_id: string;
+  zona_id: string | null;
+  fase: PartidoFase;
+  numero_fecha: number;
+  orden_llave: number | null;
+  local_id: string; // inscripciones_equipos.id
+  visitante_id: string; // inscripciones_equipos.id
+  fecha_hora: string;
+  cancha: string;
+  estado: PartidoEstado;
+  puntos_local: number | null;
+  puntos_visitante: number | null;
+  parciales_json: ParcialesPartido | null;
+  cuarto_actual: number;
+  faltas_equipo_local: number;
+  faltas_equipo_visitante: number;
+  tiempos_muertos_local: number;
+  tiempos_muertos_visitante: number;
+}
+
+export interface PerfilUsuario {
+  id: string; // Firebase Auth UID
+  email: string;
+  nombre: string;
+  rol: UsuarioRol;
+  equipo_id: string | null;
+  activo: boolean;
+}
+
+export interface StandingRow {
+  posicion: number;
+  inscripcion_id: string;
+  equipo_id: string;
+  equipo_nombre: string;
+  equipo_nombre_corto: string;
+  equipo_color: string;
+  equipo_escudo_url: string | null;
+  pj: number;
+  pg: number;
+  pp: number;
+  pf: number;
+  pc: number;
+  dif: number;
+  pts: number;
+}
+
+export interface PublicTournamentSnapshot {
+  torneos: Torneo[];
+  categorias: Categoria[];
+  zonas: Zona[];
+  equipos: Equipo[];
+  inscripciones: InscripcionEquipo[];
+  planteles: PlantelJugador[];
+  partidos: Partido[];
+}

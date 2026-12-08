@@ -1,0 +1,1132 @@
+import React, { useMemo, useState } from 'react';
+import { Check, Pencil, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
+import type {
+  InscripcionEquipo,
+  InscripcionEstado,
+  Jugador,
+  PlantelJugador,
+  PublicTournamentSnapshot,
+} from '../../domain/types';
+import { checkRosterDniConflict, isValidDni, normalizeDni } from '../../domain/validation';
+import {
+  addOrUpdatePlantelJugador,
+  deleteEquipo,
+  deleteInscripcionEquipo,
+  findJugadorByDni,
+  removePlantelJugador,
+  saveEquipo,
+  saveInscripcionEquipo,
+} from '../../services/tournamentService';
+import { TeamAvatar } from '../shared/TeamAvatar';
+import { ConfBadge } from '../shared/Badges';
+
+interface AdminEquiposPlantelesSectionProps {
+  data: PublicTournamentSnapshot;
+  jugadores: Jugador[];
+  onRefresh: () => Promise<void>;
+}
+
+const EMPTY_EQUIPO = {
+  id: '',
+  nombre: '',
+  nombre_corto: '',
+  color_primario: '#1D4ED8',
+  escudo_url: '',
+};
+
+const EMPTY_ROSTER_FORM = {
+  dni: '',
+  nombre: '',
+  apellido: '',
+  fecha_nacimiento: '1998-01-01',
+  telefono: '',
+  dorsal: 4,
+  es_confederado: false,
+  habilitado: true,
+  isEdit: false,
+};
+
+export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSectionProps> = ({
+  data,
+  jugadores,
+  onRefresh,
+}) => {
+  const [subTab, setSubTab] = useState<'planteles' | 'equipos_globales'>('planteles');
+
+  // Team global CRUD state
+  const [equipoForm, setEquipoForm] = useState(EMPTY_EQUIPO);
+  const [showEquipoForm, setShowEquipoForm] = useState(false);
+
+  // Enrollment & Roster context
+  const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
+  const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
+  const [selectedInscripcionId, setSelectedInscripcionId] = useState<string>('');
+
+  // Enroll new team form
+  const [enrollEquipoId, setEnrollEquipoId] = useState<string>('');
+  const [enrollZonaId, setEnrollZonaId] = useState<string>('');
+  const [enrollEstado, setEnrollEstado] = useState<InscripcionEstado>('aprobado');
+
+  // Roster DNI search & add form
+  const [rosterForm, setRosterForm] = useState(EMPTY_ROSTER_FORM);
+  const [dniLookupStatus, setDniLookupStatus] = useState<
+    'idle' | 'found' | 'not_found' | 'conflict'
+  >('idle');
+  const [dniLookupMessage, setDniLookupMessage] = useState<string>('');
+  const [searchingDni, setSearchingDni] = useState(false);
+
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const equipoMap = useMemo(() => new Map(data.equipos.map((e) => [e.id, e])), [data.equipos]);
+  const jugadorMap = useMemo(() => new Map(jugadores.map((j) => [j.id, j])), [jugadores]);
+
+  const activeTorneoId =
+    data.torneos.find((t) => t.id === selectedTorneoId)?.id ?? data.torneos[0]?.id ?? '';
+
+  const categorias = useMemo(
+    () => data.categorias.filter((c) => c.torneo_id === activeTorneoId),
+    [data.categorias, activeTorneoId]
+  );
+
+  const activeCategoriaId =
+    categorias.find((c) => c.id === selectedCategoriaId)?.id ?? categorias[0]?.id ?? '';
+
+  const zonas = useMemo(
+    () => data.zonas.filter((z) => z.categoria_id === activeCategoriaId),
+    [data.zonas, activeCategoriaId]
+  );
+
+  const inscripciones = useMemo(
+    () => data.inscripciones.filter((i) => i.categoria_id === activeCategoriaId),
+    [data.inscripciones, activeCategoriaId]
+  );
+
+  const activeInscripcionId =
+    inscripciones.find((i) => i.id === selectedInscripcionId)?.id ?? inscripciones[0]?.id ?? '';
+
+  const plantelesInCategory = useMemo(
+    () => data.planteles.filter((p) => p.categoria_id === activeCategoriaId),
+    [data.planteles, activeCategoriaId]
+  );
+
+  const activeRoster = useMemo(
+    () =>
+      plantelesInCategory
+        .filter((p) => p.inscripcion_equipo_id === activeInscripcionId)
+        .sort((a, b) => a.dorsal - b.dorsal || a.jugador_apellido.localeCompare(b.jugador_apellido, 'es')),
+    [plantelesInCategory, activeInscripcionId]
+  );
+
+  const activeConfCount = useMemo(
+    () => activeRoster.filter((p) => p.es_confederado).length,
+    [activeRoster]
+  );
+
+  const availableEquiposToEnroll = useMemo(() => {
+    const enrolledIds = new Set(inscripciones.map((i) => i.equipo_id));
+    return data.equipos
+      .filter((e) => !enrolledIds.has(e.id))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  }, [data.equipos, inscripciones]);
+
+  const notify = (type: 'ok' | 'err', text: string) => setFeedback({ type, text });
+
+  // Global Equipo CRUD
+  const handleSaveEquipo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await saveEquipo({
+        id: equipoForm.id || undefined,
+        nombre: equipoForm.nombre,
+        nombre_corto: equipoForm.nombre_corto,
+        color_primario: equipoForm.color_primario,
+        escudo_url: equipoForm.escudo_url || null,
+      });
+      await onRefresh();
+      setEquipoForm(EMPTY_EQUIPO);
+      setShowEquipoForm(false);
+      notify('ok', equipoForm.id ? 'Equipo actualizado.' : 'Equipo agregado al padrón global.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Error al guardar equipo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteEquipo = async (id: string) => {
+    setSaving(true);
+    try {
+      await deleteEquipo(id);
+      await onRefresh();
+      setConfirmDeleteKey(null);
+      notify('ok', 'Equipo eliminado del padrón global.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Error al eliminar equipo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Enroll team into category
+  const handleEnrollTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCategoriaId || !enrollEquipoId) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const id = await saveInscripcionEquipo({
+        categoria_id: activeCategoriaId,
+        zona_id: enrollZonaId || zonas[0]?.id || null,
+        equipo_id: enrollEquipoId,
+        estado: enrollEstado,
+      });
+      await onRefresh();
+      setSelectedInscripcionId(id);
+      setEnrollEquipoId('');
+      notify('ok', 'Equipo inscripto en la categoría.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Error al inscribir equipo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateInscripcion = async (
+    ins: InscripcionEquipo,
+    patch: { zona_id?: string | null; estado?: InscripcionEstado }
+  ) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await saveInscripcionEquipo({
+        categoria_id: ins.categoria_id,
+        equipo_id: ins.equipo_id,
+        zona_id: patch.zona_id !== undefined ? patch.zona_id : ins.zona_id,
+        estado: patch.estado ?? ins.estado,
+        monto_inscripcion_pactado: ins.monto_inscripcion_pactado,
+        isUpdate: true,
+      });
+      await onRefresh();
+      notify('ok', 'Inscripción actualizada.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Error al actualizar inscripción.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteInscripcion = async (id: string) => {
+    setSaving(true);
+    try {
+      await deleteInscripcionEquipo(id);
+      await onRefresh();
+      setConfirmDeleteKey(null);
+      notify('ok', 'Inscripción eliminada.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Error al eliminar inscripción.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // DNI Search in global jugadores collection
+  const handleSearchDni = async () => {
+    const cleanDni = normalizeDni(rosterForm.dni);
+    if (!isValidDni(cleanDni)) {
+      setDniLookupStatus('idle');
+      setDniLookupMessage('Ingresá un DNI válido de 6 a 12 dígitos (solo números).');
+      return;
+    }
+
+    setSearchingDni(true);
+    setDniLookupMessage('');
+    try {
+      // Check conflict in same category first
+      const conflict = checkRosterDniConflict(
+        plantelesInCategory,
+        cleanDni,
+        activeInscripcionId
+      );
+      if (conflict) {
+        const conflictIns = data.inscripciones.find((i) => i.id === conflict.inscripcion_equipo_id);
+        const conflictTeam = conflictIns ? equipoMap.get(conflictIns.equipo_id) : undefined;
+        setDniLookupStatus('conflict');
+        setDniLookupMessage(
+          `Conflicto: el DNI ${cleanDni} (${conflict.jugador_nombre} ${conflict.jugador_apellido}) ya juega para ${conflictTeam?.nombre ?? 'otro equipo'} en esta categoría.`
+        );
+        return;
+      }
+
+      const found = jugadorMap.get(cleanDni) ?? (await findJugadorByDni(cleanDni));
+      if (found) {
+        setRosterForm((prev) => ({
+          ...prev,
+          dni: cleanDni,
+          nombre: found.nombre,
+          apellido: found.apellido,
+          fecha_nacimiento: found.fecha_nacimiento,
+          telefono: found.telefono ?? '',
+        }));
+        setDniLookupStatus('found');
+        setDniLookupMessage(
+          `Jugador encontrado en el padrón global (${found.nombre} ${found.apellido}). Se reutilizará sin duplicar.`
+        );
+      } else {
+        setRosterForm((prev) => ({
+          ...prev,
+          dni: cleanDni,
+          nombre: '',
+          apellido: '',
+          telefono: '',
+        }));
+        setDniLookupStatus('not_found');
+        setDniLookupMessage(
+          'DNI no registrado aún. Completá los datos para crear el jugador en el padrón global y sumarlo al plantel.'
+        );
+      }
+    } catch (err) {
+      setDniLookupStatus('idle');
+      setDniLookupMessage(err instanceof Error ? err.message : 'Error al buscar DNI.');
+    } finally {
+      setSearchingDni(false);
+    }
+  };
+
+  const handleSavePlantelJugador = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCategoriaId || !activeInscripcionId) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await addOrUpdatePlantelJugador({
+        categoria_id: activeCategoriaId,
+        inscripcion_equipo_id: activeInscripcionId,
+        jugador: {
+          dni: rosterForm.dni,
+          nombre: rosterForm.nombre,
+          apellido: rosterForm.apellido,
+          fecha_nacimiento: rosterForm.fecha_nacimiento,
+          telefono: rosterForm.telefono || null,
+        },
+        dorsal: Number(rosterForm.dorsal),
+        es_confederado: rosterForm.es_confederado,
+        habilitado: rosterForm.habilitado,
+        isEdit: rosterForm.isEdit,
+      });
+      await onRefresh();
+      setRosterForm(EMPTY_ROSTER_FORM);
+      setDniLookupStatus('idle');
+      setDniLookupMessage('');
+      notify(
+        'ok',
+        rosterForm.isEdit ? 'Jugador actualizado en el plantel.' : 'Jugador agregado al plantel.'
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'No se pudo guardar el jugador.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startEditPlantelJugador = (p: PlantelJugador) => {
+    const globalPlayer = jugadorMap.get(p.jugador_id);
+    setRosterForm({
+      dni: p.jugador_id,
+      nombre: globalPlayer?.nombre ?? p.jugador_nombre,
+      apellido: globalPlayer?.apellido ?? p.jugador_apellido,
+      fecha_nacimiento: globalPlayer?.fecha_nacimiento ?? '1998-01-01',
+      telefono: globalPlayer?.telefono ?? '',
+      dorsal: p.dorsal,
+      es_confederado: p.es_confederado,
+      habilitado: p.habilitado,
+      isEdit: true,
+    });
+    setDniLookupStatus('found');
+    setDniLookupMessage('Editando inscripción de jugador en este plantel.');
+  };
+
+  const handleRemovePlantelJugador = async (plantelId: string) => {
+    setSaving(true);
+    try {
+      await removePlantelJugador(plantelId);
+      await onRefresh();
+      setConfirmDeleteKey(null);
+      notify('ok', 'Jugador quitado del plantel (permanece en el padrón global).');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Error al quitar jugador.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-bold text-slate-950 tracking-tight">
+            Equipos y Planteles
+          </h1>
+          <p className="text-sm text-slate-500">
+            Padrón global de clubes, inscripciones por categoría y jugadores por DNI con marca CONF.
+          </p>
+        </div>
+
+        <div className="inline-flex p-1 bg-slate-200/70 rounded-xl self-start">
+          <button
+            type="button"
+            onClick={() => setSubTab('planteles')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] whitespace-nowrap ${
+              subTab === 'planteles'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Inscripciones y Planteles
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('equipos_globales')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] whitespace-nowrap ${
+              subTab === 'equipos_globales'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Padrón Global ({data.equipos.length})
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          role={feedback.type === 'err' ? 'alert' : 'status'}
+          className={`px-4 py-3 rounded-xl text-sm font-medium border ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {subTab === 'equipos_globales' ? (
+        <div className="space-y-5">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setEquipoForm(EMPTY_EQUIPO);
+                setShowEquipoForm(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 min-h-[44px]"
+            >
+              <Plus className="w-4 h-4" />
+              Nuevo Equipo Global
+            </button>
+          </div>
+
+          {showEquipoForm && (
+            <form
+              onSubmit={handleSaveEquipo}
+              className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h2 className="text-xl font-bold text-slate-900">
+                  {equipoForm.id ? 'Editar Equipo' : 'Crear Equipo en Padrón Global'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowEquipoForm(false)}
+                  aria-label="Cerrar formulario de equipo"
+                  className="p-2 text-slate-400 hover:text-slate-800 rounded-lg"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label htmlFor="eq-nombre" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nombre completo *
+                  </label>
+                  <input
+                    id="eq-nombre"
+                    type="text"
+                    required
+                    maxLength={100}
+                    value={equipoForm.nombre}
+                    onChange={(e) => setEquipoForm((p) => ({ ...p, nombre: e.target.value }))}
+                    placeholder="Club Regatas"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="eq-corto" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nombre corto (máx. 10) *
+                  </label>
+                  <input
+                    id="eq-corto"
+                    type="text"
+                    required
+                    maxLength={10}
+                    value={equipoForm.nombre_corto}
+                    onChange={(e) =>
+                      setEquipoForm((p) => ({ ...p, nombre_corto: e.target.value.toUpperCase() }))
+                    }
+                    placeholder="REG"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm uppercase focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="eq-color" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Color primario *
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="eq-color"
+                      type="color"
+                      value={equipoForm.color_primario}
+                      onChange={(e) =>
+                        setEquipoForm((p) => ({ ...p, color_primario: e.target.value }))
+                      }
+                      className="w-12 h-11 rounded-xl border border-slate-200 p-1 bg-white cursor-pointer"
+                    />
+                    <input
+                      type="text"
+                      value={equipoForm.color_primario}
+                      onChange={(e) =>
+                        setEquipoForm((p) => ({ ...p, color_primario: e.target.value }))
+                      }
+                      aria-label="Código hexadecimal de color"
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="eq-escudo" className="block text-xs font-semibold text-slate-700 mb-1">
+                    URL Escudo (opcional)
+                  </label>
+                  <input
+                    id="eq-escudo"
+                    type="url"
+                    maxLength={500}
+                    value={equipoForm.escudo_url}
+                    onChange={(e) => setEquipoForm((p) => ({ ...p, escudo_url: e.target.value }))}
+                    placeholder="https://..."
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEquipoForm(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 min-h-[44px]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 min-h-[44px]"
+                >
+                  {saving ? 'Guardando...' : 'Guardar Equipo'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {data.equipos.map((eq) => {
+              const delKey = `eq:${eq.id}`;
+              return (
+                <div
+                  key={eq.id}
+                  className="bg-white border border-slate-200 rounded-2xl p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <TeamAvatar
+                      nombre={eq.nombre}
+                      nombreCorto={eq.nombre_corto}
+                      colorPrimario={eq.color_primario}
+                      escudoUrl={eq.escudo_url}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 truncate">{eq.nombre}</div>
+                      <div className="text-xs text-slate-500 font-mono">
+                        {eq.nombre_corto} · {eq.color_primario}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEquipoForm({
+                          id: eq.id,
+                          nombre: eq.nombre,
+                          nombre_corto: eq.nombre_corto,
+                          color_primario: eq.color_primario,
+                          escudo_url: eq.escudo_url ?? '',
+                        });
+                        setShowEquipoForm(true);
+                      }}
+                      aria-label={`Editar equipo ${eq.nombre}`}
+                      className="p-2 text-slate-400 hover:text-slate-900 rounded-lg"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    {confirmDeleteKey === delKey ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteEquipo(eq.id)}
+                        aria-label={`Confirmar eliminar equipo ${eq.nombre}`}
+                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
+                      >
+                        <Check className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(delKey)}
+                        aria-label={`Eliminar equipo ${eq.nombre}`}
+                        className="p-2 text-slate-400 hover:text-red-600 rounded-lg"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {/* Context Selectors */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="admin-pl-torneo" className="block text-xs font-semibold text-slate-600 mb-1">
+                Torneo
+              </label>
+              <select
+                id="admin-pl-torneo"
+                value={activeTorneoId}
+                onChange={(e) => {
+                  setSelectedTorneoId(e.target.value);
+                  setSelectedCategoriaId('');
+                  setSelectedInscripcionId('');
+                }}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
+              >
+                {data.torneos.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="admin-pl-cat" className="block text-xs font-semibold text-slate-600 mb-1">
+                Categoría
+              </label>
+              <select
+                id="admin-pl-cat"
+                value={activeCategoriaId}
+                onChange={(e) => {
+                  setSelectedCategoriaId(e.target.value);
+                  setSelectedInscripcionId('');
+                }}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
+              >
+                {categorias.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {!activeCategoriaId ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+              Creá al menos un torneo y una categoría primero.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Left: Enrolled Teams in Category */}
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                  <h2 className="text-lg font-bold text-slate-900">Equipos Inscriptos</h2>
+                  <span className="text-xs text-slate-500 tabular-nums">{inscripciones.length}</span>
+                </div>
+
+                {/* Enroll Form */}
+                <form onSubmit={handleEnrollTeam} className="p-3.5 bg-slate-50/70 border-b border-slate-100 space-y-2.5">
+                  <select
+                    value={enrollEquipoId}
+                    onChange={(e) => setEnrollEquipoId(e.target.value)}
+                    aria-label="Seleccionar equipo del padrón para inscribir"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm"
+                  >
+                    <option value="">Inscribir equipo del padrón...</option>
+                    {availableEquiposToEnroll.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.nombre} ({e.nombre_corto})
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex gap-2">
+                    <select
+                      value={enrollZonaId || zonas[0]?.id || ''}
+                      onChange={(e) => setEnrollZonaId(e.target.value)}
+                      aria-label="Zona de inscripción"
+                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
+                    >
+                      <option value="">Sin zona</option>
+                      {zonas.map((z) => (
+                        <option key={z.id} value={z.id}>
+                          {z.nombre}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={enrollEstado}
+                      onChange={(e) => setEnrollEstado(e.target.value as InscripcionEstado)}
+                      aria-label="Estado de inscripción"
+                      className="w-32 min-h-[42px] px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-xs"
+                    >
+                      <option value="aprobado">Aprobado</option>
+                      <option value="pendiente">Pendiente</option>
+                      <option value="baja">Baja</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={!enrollEquipoId || saving}
+                      className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[42px]"
+                    >
+                      Inscribir
+                    </button>
+                  </div>
+                </form>
+
+                {inscripciones.length === 0 ? (
+                  <div className="p-6 text-center text-sm text-slate-500">
+                    Inscribí equipos en esta categoría para cargar sus planteles.
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {inscripciones.map((ins) => {
+                      const eq = equipoMap.get(ins.equipo_id);
+                      const isSelected = ins.id === activeInscripcionId;
+                      const delKey = `ins:${ins.id}`;
+                      const rosterCount = plantelesInCategory.filter(
+                        (p) => p.inscripcion_equipo_id === ins.id
+                      ).length;
+
+                      return (
+                        <li
+                          key={ins.id}
+                          className={`p-3.5 space-y-2 transition-colors ${
+                            isSelected ? 'bg-orange-50/60' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedInscripcionId(ins.id)}
+                              className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                            >
+                              <TeamAvatar
+                                nombre={eq?.nombre ?? 'Equipo'}
+                                nombreCorto={eq?.nombre_corto ?? 'EQ'}
+                                colorPrimario={eq?.color_primario ?? '#334155'}
+                                escudoUrl={eq?.escudo_url}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-sm text-slate-900 truncate">
+                                  {eq?.nombre ?? ins.equipo_id}
+                                </div>
+                                <div className="text-xs text-slate-500 tabular-nums">
+                                  {rosterCount} jugadores · {ins.estado}
+                                </div>
+                              </div>
+                            </button>
+
+                            {confirmDeleteKey === delKey ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteInscripcion(ins.id)}
+                                aria-label={`Confirmar quitar inscripción de ${eq?.nombre}`}
+                                className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
+                              >
+                                <Check className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(delKey)}
+                                aria-label={`Quitar inscripción de ${eq?.nombre}`}
+                                className="p-2 text-slate-400 hover:text-red-600 rounded-lg"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 pl-10">
+                            <select
+                              value={ins.zona_id ?? ''}
+                              onChange={(e) =>
+                                void handleUpdateInscripcion(ins, {
+                                  zona_id: e.target.value || null,
+                                })
+                              }
+                              aria-label={`Zona de ${eq?.nombre}`}
+                              className="flex-1 min-h-[34px] px-2 py-1 rounded-lg bg-white border border-slate-200 text-xs"
+                            >
+                              <option value="">Sin zona</option>
+                              {zonas.map((z) => (
+                                <option key={z.id} value={z.id}>
+                                  {z.nombre}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={ins.estado}
+                              onChange={(e) =>
+                                void handleUpdateInscripcion(ins, {
+                                  estado: e.target.value as InscripcionEstado,
+                                })
+                              }
+                              aria-label={`Estado de ${eq?.nombre}`}
+                              className="w-28 min-h-[34px] px-2 py-1 rounded-lg bg-white border border-slate-200 text-xs"
+                            >
+                              <option value="aprobado">Aprobado</option>
+                              <option value="pendiente">Pendiente</option>
+                              <option value="baja">Baja</option>
+                            </select>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              {/* Right: Roster (Lista de Buena Fe) with DNI Lookup & CONF */}
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900">
+                      Plantel ·{' '}
+                      {(() => {
+                        const ins = inscripciones.find((i) => i.id === activeInscripcionId);
+                        return ins ? equipoMap.get(ins.equipo_id)?.nombre : 'Seleccioná un equipo';
+                      })()}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                      {activeRoster.length} jugadores ·{' '}
+                      <strong className="text-amber-700">{activeConfCount} CONF</strong> (control DNI único por categoría)
+                    </p>
+                  </div>
+                </div>
+
+                {!activeInscripcionId ? (
+                  <div className="p-8 text-center text-sm text-slate-500">
+                    Seleccioná un equipo inscripto a la izquierda para gestionar su Lista de Buena Fe.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {/* Add / Edit Player Form with DNI Search */}
+                    <form onSubmit={handleSavePlantelJugador} className="p-5 bg-slate-50/60 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                          <UserPlus className="w-4 h-4 text-orange-600" />
+                          {rosterForm.isEdit
+                            ? 'Editar jugador del plantel'
+                            : 'Agregar jugador por DNI'}
+                        </h3>
+                        {rosterForm.isEdit && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRosterForm(EMPTY_ROSTER_FORM);
+                              setDniLookupStatus('idle');
+                              setDniLookupMessage('');
+                            }}
+                            className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                          >
+                            Cancelar edición
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Step 1: DNI Search */}
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="flex-1">
+                          <label htmlFor="pl-dni" className="block text-xs font-semibold text-slate-700 mb-1">
+                            DNI (solo números) *
+                          </label>
+                          <input
+                            id="pl-dni"
+                            type="text"
+                            required
+                            disabled={rosterForm.isEdit}
+                            value={rosterForm.dni}
+                            onChange={(e) => {
+                              setRosterForm((p) => ({ ...p, dni: normalizeDni(e.target.value) }));
+                              setDniLookupStatus('idle');
+                            }}
+                            placeholder="38111222"
+                            className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-sm disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                          />
+                        </div>
+                        {!rosterForm.isEdit && (
+                          <div className="sm:self-end">
+                            <button
+                              type="button"
+                              onClick={() => void handleSearchDni()}
+                              disabled={searchingDni}
+                              className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Search className="w-3.5 h-3.5" />
+                              {searchingDni ? 'Buscando...' : 'Buscar DNI'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {dniLookupMessage && (
+                        <p
+                          className={`text-xs font-medium px-3 py-2 rounded-xl border ${
+                            dniLookupStatus === 'conflict'
+                              ? 'bg-red-50 border-red-200 text-red-800'
+                              : dniLookupStatus === 'found'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-blue-50 border-blue-200 text-blue-800'
+                          }`}
+                        >
+                          {dniLookupMessage}
+                        </p>
+                      )}
+
+                      {/* Step 2: Player Details + Dorsal + CONF */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        <div>
+                          <label htmlFor="pl-nombre" className="block text-xs font-semibold text-slate-700 mb-1">
+                            Nombre *
+                          </label>
+                          <input
+                            id="pl-nombre"
+                            type="text"
+                            required
+                            maxLength={80}
+                            value={rosterForm.nombre}
+                            onChange={(e) => setRosterForm((p) => ({ ...p, nombre: e.target.value }))}
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="pl-apellido" className="block text-xs font-semibold text-slate-700 mb-1">
+                            Apellido *
+                          </label>
+                          <input
+                            id="pl-apellido"
+                            type="text"
+                            required
+                            maxLength={80}
+                            value={rosterForm.apellido}
+                            onChange={(e) =>
+                              setRosterForm((p) => ({ ...p, apellido: e.target.value }))
+                            }
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="pl-dorsal" className="block text-xs font-semibold text-slate-700 mb-1">
+                            Dorsal (0–99) *
+                          </label>
+                          <input
+                            id="pl-dorsal"
+                            type="number"
+                            min={0}
+                            max={99}
+                            required
+                            value={rosterForm.dorsal}
+                            onChange={(e) =>
+                              setRosterForm((p) => ({ ...p, dorsal: Number(e.target.value) }))
+                            }
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-600"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="pl-fnac" className="block text-xs font-semibold text-slate-700 mb-1">
+                            Fecha de nacimiento *
+                          </label>
+                          <input
+                            id="pl-fnac"
+                            type="date"
+                            required
+                            value={rosterForm.fecha_nacimiento}
+                            onChange={(e) =>
+                              setRosterForm((p) => ({ ...p, fecha_nacimiento: e.target.value }))
+                            }
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label htmlFor="pl-tel" className="block text-xs font-semibold text-slate-700 mb-1">
+                            Teléfono (privado, opcional)
+                          </label>
+                          <input
+                            id="pl-tel"
+                            type="tel"
+                            maxLength={30}
+                            value={rosterForm.telefono}
+                            onChange={(e) =>
+                              setRosterForm((p) => ({ ...p, telefono: e.target.value }))
+                            }
+                            placeholder="3624111222"
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+                        <div className="flex flex-wrap items-center gap-5">
+                          <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px]">
+                            <input
+                              type="checkbox"
+                              checked={rosterForm.es_confederado}
+                              onChange={(e) =>
+                                setRosterForm((p) => ({ ...p, es_confederado: e.target.checked }))
+                              }
+                              className="w-4 h-4 rounded accent-amber-500"
+                            />
+                            <span className="text-sm font-semibold text-slate-800">
+                              Es Confederado
+                            </span>
+                            <ConfBadge />
+                          </label>
+
+                          <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px]">
+                            <input
+                              type="checkbox"
+                              checked={rosterForm.habilitado}
+                              onChange={(e) =>
+                                setRosterForm((p) => ({ ...p, habilitado: e.target.checked }))
+                              }
+                              className="w-4 h-4 rounded accent-orange-600"
+                            />
+                            <span className="text-sm text-slate-700">Habilitado</span>
+                          </label>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={saving || dniLookupStatus === 'conflict'}
+                          className="px-5 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 min-h-[44px]"
+                        >
+                          {saving
+                            ? 'Guardando...'
+                            : rosterForm.isEdit
+                              ? 'Actualizar Jugador'
+                              : 'Agregar al Plantel'}
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* Current Roster List (Admin sees DNI!) */}
+                    {activeRoster.length === 0 ? (
+                      <div className="p-8 text-center text-sm text-slate-500">
+                        Este plantel todavía no tiene jugadores cargados.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-sm">
+                          <thead>
+                            <tr className="bg-slate-50/70 border-b border-slate-100 text-[11px] font-semibold text-slate-500 uppercase">
+                              <th className="py-2.5 pl-5 pr-2">Dorsal</th>
+                              <th className="py-2.5 px-2">Jugador</th>
+                              <th className="py-2.5 px-2">DNI (Privado)</th>
+                              <th className="py-2.5 pl-2 pr-5 text-right">Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {activeRoster.map((p) => {
+                              const delKey = `pl:${p.id}`;
+                              return (
+                                <tr key={p.id} className="hover:bg-slate-50/70">
+                                  <td className="py-3 pl-5 pr-2 font-mono font-semibold text-slate-800 tabular-nums">
+                                    #{p.dorsal}
+                                  </td>
+                                  <td className="py-3 px-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="font-semibold text-slate-900">
+                                        {p.jugador_nombre} {p.jugador_apellido}
+                                      </span>
+                                      {p.es_confederado && <ConfBadge />}
+                                      {!p.habilitado && (
+                                        <span className="text-xs text-red-700 font-medium">
+                                          Inhabilitado
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-2 font-mono text-xs text-slate-600 tabular-nums">
+                                    {p.jugador_id}
+                                  </td>
+                                  <td className="py-3 pl-2 pr-5 text-right">
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => startEditPlantelJugador(p)}
+                                        aria-label={`Editar a ${p.jugador_nombre} ${p.jugador_apellido}`}
+                                        className="p-2 text-slate-400 hover:text-slate-900 rounded-lg"
+                                      >
+                                        <Pencil className="w-4 h-4" />
+                                      </button>
+                                      {confirmDeleteKey === delKey ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleRemovePlantelJugador(p.id)}
+                                          aria-label={`Confirmar quitar a ${p.jugador_nombre}`}
+                                          className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
+                                        >
+                                          <Check className="w-4 h-4" />
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteKey(delKey)}
+                                          aria-label={`Quitar a ${p.jugador_nombre} del plantel`}
+                                          className="p-2 text-slate-400 hover:text-red-600 rounded-lg"
+                                        >
+                                          <Trash2 className="w-4 h-4" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
