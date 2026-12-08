@@ -142,7 +142,7 @@ export function calculateStandings(params: {
     if (match.fase !== 'regular') continue;
     if (zonaId && match.zona_id !== zonaId) continue;
     if (!COMPUTABLE_STATES.has(match.estado)) continue;
-    if (match.puntos_local === null || match.puntos_visitante === null) continue;
+    if (match.puntos_local == null || match.puntos_visitante == null) continue;
 
     const localRow = rowsByInscripcion.get(match.local_id);
     const visitRow = rowsByInscripcion.get(match.visitante_id);

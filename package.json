@@ -9,7 +9,8 @@
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "lint": "tsc --noEmit && eslint .",
     "lint:rules": "eslint DRAFT_firestore.rules firestore.rules",
-    "test": "tsx --test src/domain/rules.test.ts"
+    "test": "tsx --test src/domain/rules.test.ts firestore.rules.test.ts",
+    "test:rules": "firebase emulators:exec --only firestore --project torneo-rules-test \"tsx --test firestore.rules.emulator.test.ts\""
   },
   "dependencies": {
     "firebase": "^11.4.0",
@@ -20,12 +21,14 @@
   "devDependencies": {
     "@eslint/js": "^9.20.0",
     "@firebase/eslint-plugin-security-rules": "^0.0.1-alpha.1",
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@tailwindcss/vite": "^4.0.6",
     "@types/react": "^19.0.6",
     "@types/react-dom": "^19.0.3",
     "@vitejs/plugin-react": "^4.3.4",
     "eslint": "^9.20.0",
     "eslint-plugin-react-hooks": "^5.1.0",
+    "firebase-tools": "^13.35.1",
     "globals": "^15.15.0",
     "tailwindcss": "^4.0.6",
     "tsx": "^4.19.2",
