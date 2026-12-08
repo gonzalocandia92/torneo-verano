@@ -4,10 +4,14 @@ import { calculateStandings } from './standings';
 import { buildSeedDataset } from './seedData';
 import {
   checkRosterDniConflict,
+  formatNombreCompleto,
   formatParciales,
   getSuggestedWoScore,
+  isSafeHttpUrl,
   isValidDni,
   isValidDorsal,
+  isValidJugadorId,
+  makeJugadorIdFromDni,
   normalizeDni,
   selectDefaultTournament,
   slugify,
@@ -53,15 +57,17 @@ test('SEED_DATA standings: computes 2-1-0 points, PF, PC, DIF and tie-breakers a
   assert.equal(rows[3].dif, -6);
 });
 
-test('Re-calculating standings after inverting a finished match never duplicates PJ', () => {
+test('Re-calculating standings after editing a finished match or switching to W.O. / programado never drifts', () => {
   const seed = buildSeedDataset();
+
+  // 1. Invert finished match score
   const invertedPartidos: Partido[] = seed.partidos.map((p) =>
     p.id === 'partido_f1_reg_hin'
       ? { ...p, puntos_local: 68, puntos_visitante: 75 }
       : p
   );
 
-  const rows = calculateStandings({
+  const invertedRows = calculateStandings({
     inscripciones: seed.inscripciones,
     equipos: seed.equipos,
     partidos: invertedPartidos,
@@ -70,8 +76,8 @@ test('Re-calculating standings after inverting a finished match never duplicates
     zonaId: seed.zonas[0].id,
   });
 
-  const reg = rows.find((r) => r.equipo_nombre_corto === 'REG')!;
-  const hin = rows.find((r) => r.equipo_nombre_corto === 'HIN')!;
+  const reg = invertedRows.find((r) => r.equipo_nombre_corto === 'REG')!;
+  const hin = invertedRows.find((r) => r.equipo_nombre_corto === 'HIN')!;
 
   assert.equal(reg.pj, 1);
   assert.equal(reg.pg, 0);
@@ -84,6 +90,126 @@ test('Re-calculating standings after inverting a finished match never duplicates
   assert.equal(hin.pp, 0);
   assert.equal(hin.pts, 2);
   assert.equal(hin.dif, 7);
+
+  // 2. Switch that same finished match to wo_visitante (0-20): REG drops from 1 pt to 0 pts
+  const woVisitantePartidos: Partido[] = seed.partidos.map((p) =>
+    p.id === 'partido_f1_reg_hin'
+      ? { ...p, estado: 'wo_visitante', puntos_local: 0, puntos_visitante: 20 }
+      : p
+  );
+
+  const woRows = calculateStandings({
+    inscripciones: seed.inscripciones,
+    equipos: seed.equipos,
+    partidos: woVisitantePartidos,
+    scoring: seed.torneos[0],
+    categoriaId: seed.categorias[0].id,
+    zonaId: seed.zonas[0].id,
+  });
+
+  const regWo = woRows.find((r) => r.equipo_nombre_corto === 'REG')!;
+  const hinWo = woRows.find((r) => r.equipo_nombre_corto === 'HIN')!;
+  assert.equal(regWo.pj, 1);
+  assert.equal(regWo.pts, 0);
+  assert.equal(regWo.pf, 0);
+  assert.equal(regWo.pc, 20);
+  assert.equal(hinWo.pj, 1);
+  assert.equal(hinWo.pts, 2);
+
+  // 3. Revert match back to programado: both return to 0 PJ / 0 PTS cleanly
+  const revertedPartidos: Partido[] = seed.partidos.map((p) =>
+    p.id === 'partido_f1_reg_hin'
+      ? { ...p, estado: 'programado', puntos_local: null, puntos_visitante: null }
+      : p
+  );
+
+  const revertedRows = calculateStandings({
+    inscripciones: seed.inscripciones,
+    equipos: seed.equipos,
+    partidos: revertedPartidos,
+    scoring: seed.torneos[0],
+    categoriaId: seed.categorias[0].id,
+    zonaId: seed.zonas[0].id,
+  });
+
+  assert.equal(revertedRows.find((r) => r.equipo_nombre_corto === 'REG')!.pj, 0);
+  assert.equal(revertedRows.find((r) => r.equipo_nombre_corto === 'REG')!.pts, 0);
+  assert.equal(revertedRows.find((r) => r.equipo_nombre_corto === 'HIN')!.pj, 0);
+});
+
+test('Head-to-Head tie-breaker ranks direct winner ahead when PTS, DIF, and PF are identical', () => {
+  const seed = buildSeedDataset();
+  const catId = seed.categorias[0].id;
+  const zonaId = seed.zonas[0].id;
+
+  // Scenario where Villa San Martín (VSM) and Club Regatas (REG) finish with identical
+  // PTS=3, PF=140, PC=140, DIF=0, but VSM defeated REG head-to-head (70-60).
+  // Alphabetically "Club Regatas" comes before "Villa San Martín", so H2H must put VSM above REG.
+  const partidos: Partido[] = [
+    {
+      ...seed.partidos[0],
+      id: 'm1',
+      local_id: `${catId}__eq_vsm`,
+      visitante_id: `${catId}__eq_regatas`,
+      estado: 'finalizado',
+      puntos_local: 70,
+      puntos_visitante: 60,
+    },
+    {
+      ...seed.partidos[0],
+      id: 'm2',
+      local_id: `${catId}__eq_regatas`,
+      visitante_id: `${catId}__eq_hindu`,
+      estado: 'finalizado',
+      puntos_local: 80,
+      puntos_visitante: 70,
+    },
+    {
+      ...seed.partidos[0],
+      id: 'm3',
+      local_id: `${catId}__eq_hindu`,
+      visitante_id: `${catId}__eq_vsm`,
+      estado: 'finalizado',
+      puntos_local: 80,
+      puntos_visitante: 70,
+    },
+  ];
+
+  // Now check a pure 2-way tie on PTS=3, DIF=0, PF=140 using 4th team (Sarmiento)
+  const partidosTwoWay: Partido[] = [
+    partidos[0], // VSM 70 - 60 REG
+    partidos[1], // REG 80 - 70 HIN (REG total: 3 pts, 140 PF, 140 PC, DIF 0)
+    {
+      ...seed.partidos[0],
+      id: 'm4',
+      local_id: `${catId}__eq_sarmiento`,
+      visitante_id: `${catId}__eq_vsm`,
+      estado: 'finalizado',
+      puntos_local: 80,
+      puntos_visitante: 70, // VSM total: 3 pts, 140 PF, 140 PC, DIF 0
+    },
+  ];
+
+  const rows = calculateStandings({
+    inscripciones: seed.inscripciones,
+    equipos: seed.equipos,
+    partidos: partidosTwoWay,
+    scoring: seed.torneos[0],
+    categoriaId: catId,
+    zonaId,
+  });
+
+  const vsmRow = rows.find((r) => r.equipo_nombre_corto === 'VSM')!;
+  const regRow = rows.find((r) => r.equipo_nombre_corto === 'REG')!;
+
+  assert.equal(vsmRow.pts, 3);
+  assert.equal(regRow.pts, 3);
+  assert.equal(vsmRow.dif, 0);
+  assert.equal(regRow.dif, 0);
+  assert.equal(vsmRow.pf, 140);
+  assert.equal(regRow.pf, 140);
+  // VSM beat REG directly, so VSM MUST rank higher than REG despite alphabetical order
+  assert.ok(vsmRow.posicion < regRow.posicion);
 });
 
 test('W.O. awards 2 pts to winner and 0 pts to absent team', () => {
@@ -111,7 +237,7 @@ test('W.O. awards 2 pts to winner and 0 pts to absent team', () => {
   assert.equal(sar.pts, 1); // 1 pt from played loss + 0 pts from W.O.
 });
 
-test('Basketball match validation blocks ties on finalizado and suggests W.O. scores', () => {
+test('Basketball match validation blocks ties on finalizado and enforces W.O. score direction', () => {
   const tie = validateMatchResult({
     estado: 'finalizado',
     puntos_local: 70,
@@ -120,6 +246,22 @@ test('Basketball match validation blocks ties on finalizado and suggests W.O. sc
   });
   assert.equal(tie.valid, false);
   assert.match(tie.error ?? '', /empates/i);
+
+  const badWoLocal = validateMatchResult({
+    estado: 'wo_local',
+    puntos_local: 0,
+    puntos_visitante: 20,
+    parciales_json: null,
+  });
+  assert.equal(badWoLocal.valid, false);
+
+  const badWoVisit = validateMatchResult({
+    estado: 'wo_visitante',
+    puntos_local: 20,
+    puntos_visitante: 0,
+    parciales_json: null,
+  });
+  assert.equal(badWoVisit.valid, false);
 
   const validWin = validateMatchResult({
     estado: 'finalizado',
@@ -134,7 +276,53 @@ test('Basketball match validation blocks ties on finalizado and suggests W.O. sc
   assert.equal(getSuggestedWoScore('finalizado'), null);
 });
 
-test('DNI normalization, roster conflict detection, and helpers', () => {
+test('DNI privacy: public planteles never contain raw DNI digits in IDs or serialized fields', () => {
+  const seed = buildSeedDataset();
+  const idA = makeJugadorIdFromDni('38.111.222');
+  const idB = makeJugadorIdFromDni('38111222');
+
+  assert.equal(idA, idB);
+  assert.equal(isValidJugadorId(idA), true);
+  assert.equal(idA.includes('38111222'), false);
+
+  const serializedPublicPlanteles = JSON.stringify(seed.planteles);
+  for (const j of seed.jugadores) {
+    assert.equal(isValidJugadorId(j.id), true);
+    assert.equal(
+      serializedPublicPlanteles.includes(j.dni),
+      false,
+      `Raw DNI ${j.dni} leaked into public planteles!`
+    );
+    assert.equal(
+      serializedPublicPlanteles.includes(j.fecha_nacimiento),
+      false,
+      `Birthdate leaked into public planteles!`
+    );
+    if (j.telefono) {
+      assert.equal(
+        serializedPublicPlanteles.includes(j.telefono),
+        false,
+        `Phone leaked into public planteles!`
+      );
+    }
+  }
+
+  // Every public roster entry exposes only public fields including nombre_completo
+  for (const p of seed.planteles) {
+    assert.deepEqual(Object.keys(p).sort(), [
+      'categoria_id',
+      'dorsal',
+      'es_confederado',
+      'habilitado',
+      'id',
+      'inscripcion_equipo_id',
+      'jugador_id',
+      'nombre_completo',
+    ]);
+  }
+});
+
+test('DNI normalization, roster conflict detection, URL safety, and helpers', () => {
   assert.equal(normalizeDni('38.111.222'), '38111222');
   assert.equal(isValidDni('38111222'), true);
   assert.equal(isValidDni('123'), false);
@@ -142,6 +330,15 @@ test('DNI normalization, roster conflict detection, and helpers', () => {
   assert.equal(isValidDorsal(99), true);
   assert.equal(isValidDorsal(100), false);
   assert.equal(slugify('Torneo de Verano 2027!'), 'torneo-de-verano-2027');
+  assert.equal(formatNombreCompleto('  Lucas ', ' Fernández  '), 'Lucas Fernández');
+
+  // Safe URL validation blocks XSS schemes
+  assert.equal(isSafeHttpUrl(null), true);
+  assert.equal(isSafeHttpUrl(''), true);
+  assert.equal(isSafeHttpUrl('https://cdn.ligabase.app/escudo.png'), true);
+  assert.equal(isSafeHttpUrl('http://example.com/logo.svg'), true);
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
 
   const seed = buildSeedDataset();
   const conflict = checkRosterDniConflict(

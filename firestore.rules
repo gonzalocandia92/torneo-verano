@@ -30,6 +30,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidJugadorId(id) {
+      return id is string && id.size() == 24 && id.matches('^jug_[a-f0-9]{20}$');
+    }
+
     function isValidDni(dni) {
       return dni is string && dni.size() >= 6 && dni.size() <= 12 && dni.matches('^[0-9]{6,12}$');
     }
@@ -50,6 +54,12 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function isOptionalHttpUrl(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (
+        data[key] is string && data[key].size() <= maxLen && data[key].matches('^https?://.+')
+      );
+    }
+
     function isOptionalId(data, key) {
       return !(key in data) || data[key] == null || isValidId(data[key]);
     }
@@ -58,17 +68,18 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
     }
 
-    function isBootstrapAdmin() {
-      return isVerified() && request.auth.token.email == 'gonzaloismael.cg@gmail.com';
+    // Bootstrap allowlist ONLY for controlled one-time creation of the first admin profile.
+    // Never grants write access directly to tournament collections.
+    function isBootstrapEmail() {
+      return isVerified() && request.auth.token.email in ['gonzaloismael.cg@gmail.com'];
     }
 
+    // Strict RBAC check: every admin read/write MUST come from an active admin profile in perfiles_usuario.
     function isAdmin() {
-      return isBootstrapAdmin() || (
-        isVerified()
+      return isVerified()
         && exists(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid))
         && get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data.rol == 'admin'
-        && get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data.activo == true
-      );
+        && get(/databases/$(database)/documents/perfiles_usuario/$(request.auth.uid)).data.activo == true;
     }
 
     // -------------------------------------------------------------------------
@@ -92,7 +103,7 @@ service cloud.firestore {
         && data.pts_victoria is int && data.pts_victoria >= 0 && data.pts_victoria <= 10
         && data.pts_derrota is int && data.pts_derrota >= 0 && data.pts_derrota <= 10
         && data.pts_wo is int && data.pts_wo >= 0 && data.pts_wo <= 10
-        && isOptionalString(data, 'logo_url', 500);
+        && isOptionalHttpUrl(data, 'logo_url', 500);
     }
 
     function isValidCategoria(data) {
@@ -115,15 +126,14 @@ service cloud.firestore {
         && data.keys().hasOnly(['nombre', 'nombre_corto', 'escudo_url', 'color_primario'])
         && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 100
         && data.nombre_corto is string && data.nombre_corto.size() >= 2 && data.nombre_corto.size() <= 10
-        && isOptionalString(data, 'escudo_url', 500)
+        && isOptionalHttpUrl(data, 'escudo_url', 500)
         && isValidHexColor(data.color_primario);
     }
 
-    function isValidJugador(data, jugadorId) {
+    function isValidJugador(data) {
       return data.keys().hasAll(['dni', 'nombre', 'apellido', 'fecha_nacimiento'])
         && data.keys().hasOnly(['dni', 'nombre', 'apellido', 'fecha_nacimiento', 'telefono'])
         && isValidDni(data.dni)
-        && data.dni == jugadorId
         && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 80
         && data.apellido is string && data.apellido.size() >= 1 && data.apellido.size() <= 80
         && isValidDate(data.fecha_nacimiento)
@@ -141,21 +151,22 @@ service cloud.firestore {
         && (!('monto_inscripcion_pactado' in data) || data.monto_inscripcion_pactado == null || (data.monto_inscripcion_pactado is number && data.monto_inscripcion_pactado >= 0 && data.monto_inscripcion_pactado <= 100000000));
     }
 
+    // Public roster document: strictly non-PII fields only.
+    // Uses opaque hashed jugador_id (`jug_<20-hex>`) so raw DNI never enters public payloads.
     function isValidPlantelJugador(data, plantelId) {
       return data.keys().hasAll([
           'inscripcion_equipo_id', 'categoria_id', 'jugador_id',
-          'jugador_nombre', 'jugador_apellido', 'dorsal', 'es_confederado', 'habilitado'
+          'nombre_completo', 'dorsal', 'es_confederado', 'habilitado'
         ])
         && data.keys().hasOnly([
           'inscripcion_equipo_id', 'categoria_id', 'jugador_id',
-          'jugador_nombre', 'jugador_apellido', 'dorsal', 'es_confederado', 'habilitado'
+          'nombre_completo', 'dorsal', 'es_confederado', 'habilitado'
         ])
         && isValidId(data.inscripcion_equipo_id)
         && isValidId(data.categoria_id)
-        && isValidDni(data.jugador_id)
+        && isValidJugadorId(data.jugador_id)
         && plantelId == (data.categoria_id + '__' + data.jugador_id)
-        && data.jugador_nombre is string && data.jugador_nombre.size() >= 1 && data.jugador_nombre.size() <= 80
-        && data.jugador_apellido is string && data.jugador_apellido.size() >= 1 && data.jugador_apellido.size() <= 80
+        && data.nombre_completo is string && data.nombre_completo.size() >= 2 && data.nombre_completo.size() <= 160
         && data.dorsal is int && data.dorsal >= 0 && data.dorsal <= 99
         && data.es_confederado is bool
         && data.habilitado is bool;
@@ -181,10 +192,14 @@ service cloud.firestore {
             && data.puntos_local is int && data.puntos_visitante is int
             && data.puntos_local >= 0 && data.puntos_visitante >= 0
             && data.puntos_local != data.puntos_visitante)
-        || (data.estado in ['wo_local', 'wo_visitante']
+        || (data.estado == 'wo_local'
             && data.puntos_local is int && data.puntos_visitante is int
             && data.puntos_local >= 0 && data.puntos_visitante >= 0
-            && data.puntos_local != data.puntos_visitante)
+            && data.puntos_local > data.puntos_visitante)
+        || (data.estado == 'wo_visitante'
+            && data.puntos_local is int && data.puntos_visitante is int
+            && data.puntos_local >= 0 && data.puntos_visitante >= 0
+            && data.puntos_visitante > data.puntos_local)
         || (data.estado == 'en_vivo');
     }
 
@@ -323,9 +338,9 @@ service cloud.firestore {
         && isValidPlantelJugador(incoming(), plantelId) && isAdmin()
         && incoming().categoria_id == existing().categoria_id
         && incoming().jugador_id == existing().jugador_id
+        && incoming().inscripcion_equipo_id == existing().inscripcion_equipo_id
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'inscripcion_equipo_id', 'jugador_nombre', 'jugador_apellido',
-          'dorsal', 'es_confederado', 'habilitado'
+          'nombre_completo', 'dorsal', 'es_confederado', 'habilitado'
         ]);
       allow delete: if isVerified() && isValidId(plantelId) && isAdmin();
     }
@@ -356,15 +371,15 @@ service cloud.firestore {
     // Strict PII-Isolated Collections (Admin / Owner Only)
     // -------------------------------------------------------------------------
     match /jugadores/{jugadorId} {
-      allow get: if isValidDni(jugadorId) && isAdmin();
+      allow get: if isValidJugadorId(jugadorId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isVerified() && isValidDni(jugadorId) && isValidJugador(incoming(), jugadorId) && isAdmin();
-      allow update: if isVerified() && isValidDni(jugadorId) && isValidJugador(incoming(), jugadorId) && isAdmin()
+      allow create: if isVerified() && isValidJugadorId(jugadorId) && isValidJugador(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidJugadorId(jugadorId) && isValidJugador(incoming()) && isAdmin()
         && incoming().dni == existing().dni
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'nombre', 'apellido', 'fecha_nacimiento', 'telefono'
         ]);
-      allow delete: if isVerified() && isValidDni(jugadorId) && isAdmin();
+      allow delete: if isVerified() && isValidId(jugadorId) && isAdmin();
     }
 
     match /perfiles_usuario/{uid} {
@@ -373,20 +388,22 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(uid) && isValidPerfilUsuario(incoming()) && (
         isAdmin()
         || (
-          request.auth.uid == uid
-          && incoming().email == request.auth.token.email
-          && incoming().rol == 'admin'
-          && incoming().activo == true
-          && !exists(/databases/$(database)/documents/system_config/bootstrap)
-          && existsAfter(/databases/$(database)/documents/system_config/bootstrap)
-          && getAfter(/databases/$(database)/documents/system_config/bootstrap).data.firstAdminUid == request.auth.uid
-        )
-        || (
-          isBootstrapAdmin()
+          isBootstrapEmail()
           && request.auth.uid == uid
           && incoming().email == request.auth.token.email
           && incoming().rol == 'admin'
           && incoming().activo == true
+          && (
+            (
+              !exists(/databases/$(database)/documents/system_config/bootstrap)
+              && existsAfter(/databases/$(database)/documents/system_config/bootstrap)
+              && getAfter(/databases/$(database)/documents/system_config/bootstrap).data.firstAdminUid == request.auth.uid
+            )
+            || (
+              exists(/databases/$(database)/documents/system_config/bootstrap)
+              && get(/databases/$(database)/documents/system_config/bootstrap).data.firstAdminUid == request.auth.uid
+            )
+          )
         )
       );
       allow update: if isVerified() && isValidId(uid) && isValidPerfilUsuario(incoming()) && (
@@ -407,10 +424,10 @@ service cloud.firestore {
     }
 
     match /system_config/{docId} {
-      allow get: if docId == 'bootstrap' && isSignedIn();
+      allow get: if docId == 'bootstrap' && (isBootstrapEmail() || isAdmin());
       allow list: if false;
       allow create: if docId == 'bootstrap'
-        && isVerified()
+        && isBootstrapEmail()
         && isValidBootstrap(incoming())
         && incoming().firstAdminUid == request.auth.uid
         && !exists(/databases/$(database)/documents/system_config/bootstrap);

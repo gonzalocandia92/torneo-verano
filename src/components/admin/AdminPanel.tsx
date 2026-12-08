@@ -12,7 +12,11 @@ import {
 } from 'lucide-react';
 import type { Jugador, PublicTournamentSnapshot } from '../../domain/types';
 import { useAuth } from '../../context/AuthContext';
-import { fetchAllJugadores, seedDatabaseFromSpec } from '../../services/tournamentService';
+import {
+  fetchAllJugadores,
+  migrateLegacyDniRecords,
+  seedDatabaseFromSpec,
+} from '../../services/tournamentService';
 import { AdminTorneosSection } from './AdminTorneosSection';
 import { AdminEquiposPlantelesSection } from './AdminEquiposPlantelesSection';
 import { AdminFixtureSection } from './AdminFixtureSection';
@@ -41,12 +45,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const loadAdminData = useCallback(async () => {
     try {
+      const migrated = await migrateLegacyDniRecords();
+      if (migrated > 0) {
+        await onRefreshPublic();
+      }
       const list = await fetchAllJugadores();
       setJugadores(list);
     } catch (err) {
       console.error('Error al cargar padrón de jugadores:', err);
     }
-  }, []);
+  }, [onRefreshPublic]);
 
   useEffect(() => {
     void loadAdminData();

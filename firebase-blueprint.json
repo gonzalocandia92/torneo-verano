@@ -208,7 +208,7 @@
     },
     "PlantelJugador": {
       "title": "PlantelJugador",
-      "description": "Lista de Buena Fe por torneo/categoría (vista pública sin PII; unicidad por categoria_id y jugador_id).",
+      "description": "Lista de Buena Fe por torneo/categoría (vista pública sin PII; ID determinístico categoria_id__jugador_id con jugador_id opaco).",
       "type": "object",
       "properties": {
         "inscripcion_equipo_id": {
@@ -225,19 +225,14 @@
         },
         "jugador_id": {
           "type": "string",
-          "minLength": 6,
-          "maxLength": 12,
-          "pattern": "^[0-9]{6,12}$"
+          "minLength": 24,
+          "maxLength": 24,
+          "pattern": "^jug_[a-f0-9]{20}$"
         },
-        "jugador_nombre": {
+        "nombre_completo": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "jugador_apellido": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
+          "minLength": 2,
+          "maxLength": 160
         },
         "dorsal": {
           "type": "integer"
@@ -253,8 +248,7 @@
         "inscripcion_equipo_id",
         "categoria_id",
         "jugador_id",
-        "jugador_nombre",
-        "jugador_apellido",
+        "nombre_completo",
         "dorsal",
         "es_confederado",
         "habilitado"

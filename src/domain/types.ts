@@ -58,7 +58,7 @@ export interface Equipo {
 }
 
 export interface Jugador {
-  id: string; // Normalized DNI (digits only)
+  id: string; // Deterministic opaque ID derived from normalized DNI (`jug_<20-hex>`)
   dni: string;
   nombre: string;
   apellido: string;
@@ -76,12 +76,11 @@ export interface InscripcionEquipo {
 }
 
 export interface PlantelJugador {
-  id: string; // `${categoria_id}__${jugador_id}`
+  id: string; // Deterministic composite key `${categoria_id}__${jugador_id}`
   inscripcion_equipo_id: string;
   categoria_id: string;
-  jugador_id: string; // Normalized DNI
-  jugador_nombre: string;
-  jugador_apellido: string;
+  jugador_id: string; // Opaque non-PII ID (`jug_<20-hex>`), never raw DNI
+  nombre_completo: string;
   dorsal: number;
   es_confederado: boolean;
   habilitado: boolean;

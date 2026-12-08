@@ -66,7 +66,7 @@ export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({ onBackToPubl
             </button>
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              El primer usuario verificado que inicie sesión se registra automáticamente como administrador inicial de la plataforma.
+              Acceso exclusivo para cuentas con perfil administrador activo (o el correo inicial autorizado para bootstrap). Cualquier otra cuenta será rechazada automáticamente.
             </p>
           </div>
         ) : !isAdmin ? (

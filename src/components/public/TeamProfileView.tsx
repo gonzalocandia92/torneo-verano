@@ -63,7 +63,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   const roster = useMemo(() => {
     return planteles
       .filter((p) => p.inscripcion_equipo_id === inscripcionId)
-      .sort((a, b) => a.dorsal - b.dorsal || a.jugador_apellido.localeCompare(b.jugador_apellido, 'es'));
+      .sort((a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es'));
   }, [planteles, inscripcionId]);
 
   const confCount = useMemo(
@@ -219,7 +219,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[15px] font-semibold text-slate-900 truncate">
-                          {player.jugador_nombre} {player.jugador_apellido}
+                          {player.nombre_completo}
                         </span>
                         {player.es_confederado && <ConfBadge />}
                       </div>

@@ -9,7 +9,12 @@ import type {
   Torneo,
   Zona,
 } from './types';
-import { makeInscripcionId, makePlantelId } from './validation';
+import {
+  formatNombreCompleto,
+  makeInscripcionId,
+  makeJugadorIdFromDni,
+  makePlantelId,
+} from './validation';
 
 export interface SeedDataset extends PublicTournamentSnapshot {
   jugadores: Jugador[];
@@ -196,7 +201,7 @@ export function buildSeedDataset(): SeedDataset {
   ];
 
   const jugadores: Jugador[] = rawPlayers.map((p) => ({
-    id: p.dni,
+    id: makeJugadorIdFromDni(p.dni),
     dni: p.dni,
     nombre: p.nombre,
     apellido: p.apellido,
@@ -204,17 +209,19 @@ export function buildSeedDataset(): SeedDataset {
     telefono: p.telefono,
   }));
 
-  const planteles: PlantelJugador[] = rawPlayers.map((p) => ({
-    id: makePlantelId(categoriaId, p.dni),
-    inscripcion_equipo_id: makeInscripcionId(categoriaId, p.equipo_id),
-    categoria_id: categoriaId,
-    jugador_id: p.dni,
-    jugador_nombre: p.nombre,
-    jugador_apellido: p.apellido,
-    dorsal: p.dorsal,
-    es_confederado: p.es_confederado,
-    habilitado: true,
-  }));
+  const planteles: PlantelJugador[] = rawPlayers.map((p) => {
+    const jugadorId = makeJugadorIdFromDni(p.dni);
+    return {
+      id: makePlantelId(categoriaId, jugadorId),
+      inscripcion_equipo_id: makeInscripcionId(categoriaId, p.equipo_id),
+      categoria_id: categoriaId,
+      jugador_id: jugadorId,
+      nombre_completo: formatNombreCompleto(p.nombre, p.apellido),
+      dorsal: p.dorsal,
+      es_confederado: p.es_confederado,
+      habilitado: true,
+    };
+  });
 
   const partidos: Partido[] = [
     {

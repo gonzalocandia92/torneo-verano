@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { isSafeHttpUrl } from '../../domain/validation';
 
 interface TeamAvatarProps {
   nombre: string;
@@ -22,14 +23,15 @@ export const TeamAvatar: React.FC<TeamAvatarProps> = ({
   size = 'md',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const safeEscudoUrl = escudoUrl && isSafeHttpUrl(escudoUrl) ? escudoUrl : null;
 
-  if (escudoUrl && !imgFailed) {
+  if (safeEscudoUrl && !imgFailed) {
     return (
       <div
         className={`${SIZE_CLASSES[size]} shrink-0 overflow-hidden bg-white border border-slate-200 flex items-center justify-center`}
       >
         <img
-          src={escudoUrl}
+          src={safeEscudoUrl}
           alt={`Escudo de ${nombre}`}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}

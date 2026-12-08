@@ -7,7 +7,12 @@ import type {
   PlantelJugador,
   PublicTournamentSnapshot,
 } from '../../domain/types';
-import { checkRosterDniConflict, isValidDni, normalizeDni } from '../../domain/validation';
+import {
+  checkRosterDniConflict,
+  isValidDni,
+  makeJugadorIdFromDni,
+  normalizeDni,
+} from '../../domain/validation';
 import {
   addOrUpdatePlantelJugador,
   deleteEquipo,
@@ -115,9 +120,20 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
     () =>
       plantelesInCategory
         .filter((p) => p.inscripcion_equipo_id === activeInscripcionId)
-        .sort((a, b) => a.dorsal - b.dorsal || a.jugador_apellido.localeCompare(b.jugador_apellido, 'es')),
+        .sort((a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es')),
     [plantelesInCategory, activeInscripcionId]
   );
+
+  const equipoNombreByInscripcion = useMemo(() => {
+    const record: Record<string, string> = {};
+    for (const ins of data.inscripciones) {
+      const eq = equipoMap.get(ins.equipo_id);
+      if (eq) {
+        record[ins.id] = eq.nombre;
+      }
+    }
+    return record;
+  }, [data.inscripciones, equipoMap]);
 
   const activeConfCount = useMemo(
     () => activeRoster.filter((p) => p.es_confederado).length,
@@ -256,12 +272,13 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         const conflictTeam = conflictIns ? equipoMap.get(conflictIns.equipo_id) : undefined;
         setDniLookupStatus('conflict');
         setDniLookupMessage(
-          `Conflicto: el DNI ${cleanDni} (${conflict.jugador_nombre} ${conflict.jugador_apellido}) ya juega para ${conflictTeam?.nombre ?? 'otro equipo'} en esta categoría.`
+          `Conflicto: el DNI ${cleanDni} (${conflict.nombre_completo}) ya juega para ${conflictTeam?.nombre ?? 'otro equipo'} en esta categoría.`
         );
         return;
       }
 
-      const found = jugadorMap.get(cleanDni) ?? (await findJugadorByDni(cleanDni));
+      const jugadorId = makeJugadorIdFromDni(cleanDni);
+      const found = jugadorMap.get(jugadorId) ?? (await findJugadorByDni(cleanDni));
       if (found) {
         setRosterForm((prev) => ({
           ...prev,
@@ -316,6 +333,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         es_confederado: rosterForm.es_confederado,
         habilitado: rosterForm.habilitado,
         isEdit: rosterForm.isEdit,
+        equipoNombreByInscripcion,
       });
       await onRefresh();
       setRosterForm(EMPTY_ROSTER_FORM);
@@ -334,10 +352,13 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
 
   const startEditPlantelJugador = (p: PlantelJugador) => {
     const globalPlayer = jugadorMap.get(p.jugador_id);
+    const parts = p.nombre_completo.trim().split(/\s+/);
+    const fallbackNombre = parts[0] ?? '';
+    const fallbackApellido = parts.slice(1).join(' ');
     setRosterForm({
-      dni: p.jugador_id,
-      nombre: globalPlayer?.nombre ?? p.jugador_nombre,
-      apellido: globalPlayer?.apellido ?? p.jugador_apellido,
+      dni: globalPlayer?.dni ?? '',
+      nombre: globalPlayer?.nombre ?? fallbackNombre,
+      apellido: globalPlayer?.apellido ?? fallbackApellido,
       fecha_nacimiento: globalPlayer?.fecha_nacimiento ?? '1998-01-01',
       telefono: globalPlayer?.telefono ?? '',
       dorsal: p.dorsal,
@@ -1061,6 +1082,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                           <tbody className="divide-y divide-slate-100">
                             {activeRoster.map((p) => {
                               const delKey = `pl:${p.id}`;
+                              const privateDni = jugadorMap.get(p.jugador_id)?.dni ?? '—';
                               return (
                                 <tr key={p.id} className="hover:bg-slate-50/70">
                                   <td className="py-3 pl-5 pr-2 font-mono font-semibold text-slate-800 tabular-nums">
@@ -1069,7 +1091,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                                   <td className="py-3 px-2">
                                     <div className="flex items-center gap-2 flex-wrap">
                                       <span className="font-semibold text-slate-900">
-                                        {p.jugador_nombre} {p.jugador_apellido}
+                                        {p.nombre_completo}
                                       </span>
                                       {p.es_confederado && <ConfBadge />}
                                       {!p.habilitado && (
@@ -1080,14 +1102,14 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                                     </div>
                                   </td>
                                   <td className="py-3 px-2 font-mono text-xs text-slate-600 tabular-nums">
-                                    {p.jugador_id}
+                                    {privateDni}
                                   </td>
                                   <td className="py-3 pl-2 pr-5 text-right">
                                     <div className="inline-flex items-center gap-1">
                                       <button
                                         type="button"
                                         onClick={() => startEditPlantelJugador(p)}
-                                        aria-label={`Editar a ${p.jugador_nombre} ${p.jugador_apellido}`}
+                                        aria-label={`Editar a ${p.nombre_completo}`}
                                         className="p-2 text-slate-400 hover:text-slate-900 rounded-lg"
                                       >
                                         <Pencil className="w-4 h-4" />
@@ -1096,7 +1118,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                                         <button
                                           type="button"
                                           onClick={() => void handleRemovePlantelJugador(p.id)}
-                                          aria-label={`Confirmar quitar a ${p.jugador_nombre}`}
+                                          aria-label={`Confirmar quitar a ${p.nombre_completo}`}
                                           className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
                                         >
                                           <Check className="w-4 h-4" />
@@ -1105,7 +1127,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                                         <button
                                           type="button"
                                           onClick={() => setConfirmDeleteKey(delKey)}
-                                          aria-label={`Quitar a ${p.jugador_nombre} del plantel`}
+                                          aria-label={`Quitar a ${p.nombre_completo} del plantel`}
                                           className="p-2 text-slate-400 hover:text-red-600 rounded-lg"
                                         >
                                           <Trash2 className="w-4 h-4" />

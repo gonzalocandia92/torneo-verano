@@ -5,6 +5,9 @@ import type {
   Torneo,
   TorneoEstado,
 } from './types';
+import { isValidJugadorId, makeJugadorIdFromDni } from './hash';
+
+export { isValidJugadorId, makeJugadorIdFromDni };
 
 export function normalizeDni(raw: string): string {
   return raw.replace(/\D/g, '');
@@ -12,6 +15,22 @@ export function normalizeDni(raw: string): string {
 
 export function isValidDni(dni: string): boolean {
   return /^[0-9]{6,12}$/.test(dni);
+}
+
+export function formatNombreCompleto(nombre: string, apellido: string): string {
+  return `${nombre.trim()} ${apellido.trim()}`.replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+export function isSafeHttpUrl(raw: string | null | undefined): boolean {
+  if (!raw || !raw.trim()) return true;
+  const trimmed = raw.trim();
+  if (trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 export function slugify(value: string): string {
@@ -41,8 +60,8 @@ export function makeInscripcionId(categoriaId: string, equipoId: string): string
   return `${categoriaId}__${equipoId}`;
 }
 
-export function makePlantelId(categoriaId: string, jugadorDni: string): string {
-  return `${categoriaId}__${jugadorDni}`;
+export function makePlantelId(categoriaId: string, jugadorId: string): string {
+  return `${categoriaId}__${jugadorId}`;
 }
 
 export interface MatchResultInput {
@@ -139,8 +158,8 @@ export function checkRosterDniConflict(
   jugadorDni: string,
   targetInscripcionId: string
 ): PlantelJugador | null {
-  const normalized = normalizeDni(jugadorDni);
-  const existing = plantelesInCategory.find((p) => p.jugador_id === normalized);
+  const jugadorId = makeJugadorIdFromDni(jugadorDni);
+  const existing = plantelesInCategory.find((p) => p.jugador_id === jugadorId);
   if (!existing) return null;
   if (existing.inscripcion_equipo_id === targetInscripcionId) return null;
   return existing;

@@ -52,7 +52,7 @@ export const StandingsView: React.FC<StandingsViewProps> = ({
           </h2>
           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
             Sistema FIBA ({torneo.pts_victoria} victoria · {torneo.pts_derrota} derrota ·{' '}
-            {torneo.pts_wo} W.O.) · Desempate: PTS → DIF → PF
+            {torneo.pts_wo} W.O.) · Desempate: PTS → DIF → PF → Resultado directo
           </p>
         </div>
 
