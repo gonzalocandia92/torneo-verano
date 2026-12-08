@@ -290,7 +290,31 @@ service cloud.firestore {
         || (data.estado == 'en_vivo');
     }
 
-    function isValidPartido(data) {
+    function isPlayoffFase(fase) {
+      return fase in ['octavos', 'cuartos', 'semis', 'tercer_puesto', 'final'];
+    }
+
+    // Enforces UNIQUE(categoria_id, fase, orden_llave) for playoff matches via deterministic ID
+    // and valid per-round slot bounds, while keeping regular matches free of orden_llave.
+    function isValidPlayoffSlot(data, partidoId) {
+      return (
+        data.fase == 'regular'
+        && (!('orden_llave' in data) || data.orden_llave == null)
+      ) || (
+        isPlayoffFase(data.fase)
+        && data.orden_llave is int
+        && (
+          (data.fase == 'octavos' && data.orden_llave >= 1 && data.orden_llave <= 8)
+          || (data.fase == 'cuartos' && data.orden_llave >= 1 && data.orden_llave <= 4)
+          || (data.fase == 'semis' && data.orden_llave >= 1 && data.orden_llave <= 2)
+          || (data.fase == 'tercer_puesto' && data.orden_llave == 1)
+          || (data.fase == 'final' && data.orden_llave == 1)
+        )
+        && partidoId == ('playoff__' + data.categoria_id + '__' + data.fase + '__' + string(data.orden_llave))
+      );
+    }
+
+    function isValidPartido(data, partidoId) {
       return data.keys().hasAll([
           'categoria_id', 'fase', 'numero_fecha',
           'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado'
@@ -307,6 +331,7 @@ service cloud.firestore {
         && data.fase in ['regular', 'octavos', 'cuartos', 'semis', 'final', 'tercer_puesto']
         && data.numero_fecha is int && data.numero_fecha >= 1 && data.numero_fecha <= 100
         && isOptionalIntRange(data, 'orden_llave', 1, 64)
+        && isValidPlayoffSlot(data, partidoId)
         && isValidId(data.local_id)
         && isValidId(data.visitante_id)
         && data.local_id != data.visitante_id
@@ -477,17 +502,19 @@ service cloud.firestore {
     match /partidos/{partidoId} {
       allow get: if isValidId(partidoId);
       allow list: if true;
-      allow create: if isVerified() && isValidId(partidoId) && isValidPartido(incoming()) && isAdmin()
+      allow create: if isVerified() && isValidId(partidoId) && isValidPartido(incoming(), partidoId) && isAdmin()
         && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
             || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
         && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id))
             || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id)))
         && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().visitante_id))
             || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().visitante_id)));
-      allow update: if isVerified() && isValidId(partidoId) && isValidPartido(incoming()) && isAdmin()
+      allow update: if isVerified() && isValidId(partidoId) && isValidPartido(incoming(), partidoId) && isAdmin()
         && incoming().categoria_id == existing().categoria_id
+        && incoming().fase == existing().fase
+        && incoming().get('orden_llave', null) == existing().get('orden_llave', null)
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'zona_id', 'fase', 'numero_fecha', 'orden_llave',
+          'zona_id', 'numero_fecha',
           'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado',
           'puntos_local', 'puntos_visitante', 'parciales_json',
           'cuarto_actual', 'faltas_equipo_local', 'faltas_equipo_visitante',

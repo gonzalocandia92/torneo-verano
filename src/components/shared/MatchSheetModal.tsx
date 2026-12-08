@@ -8,6 +8,7 @@ import type {
   PublicTournamentSnapshot,
 } from '../../domain/types';
 import { buildMatchSheetTeamData, type MatchSheetTeamData } from '../../domain/matchSheet';
+import { formatPartidoFaseLabel } from '../../domain/playoffs';
 import { formatMatchDateTime, formatParciales } from '../../domain/validation';
 import { ConfBadge, MATCH_STATUS_LABEL, WoBadge } from './Badges';
 import { TeamAvatar } from './TeamAvatar';
@@ -320,7 +321,7 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
 
               <div className="text-left sm:text-right text-xs text-slate-600 space-y-0.5 tabular-nums">
                 <div className="font-bold text-slate-900">
-                  Fecha {partido.numero_fecha} · {MATCH_STATUS_LABEL[partido.estado]}
+                  {formatPartidoFaseLabel(partido)} · {MATCH_STATUS_LABEL[partido.estado]}
                   {isWo && (
                     <span className="ml-1.5 inline-block align-middle">
                       <WoBadge />

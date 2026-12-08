@@ -16,6 +16,9 @@
 6. **Immutability & Role Isolation**:
    - `isAdmin()` validates exclusively `perfiles_usuario/{uid}` (`rol == 'admin' && activo == true`).
    - Delegates cannot change `inscripcion_equipo_id`, `habilitado`, their own `rol`, `activo`, or `equipo_id`.
+7. **Playoffs Slot Uniqueness & Write Permissions (`partidos`)**:
+   - Only active Admins (`isAdmin()`) can create, update, or delete playoff matches (`octavos`, `cuartos`, `semis`, `tercer_puesto`, `final`); public and delegates have read-only access.
+   - `UNIQUE(categoria_id, fase, orden_llave)` is enforced atomically in Firestore Rules via deterministic document ID `playoff__{categoria_id}__{fase}__{orden_llave}`, strict `orden_llave` phase bounds (`octavos` 1..8, `cuartos` 1..4, `semis` 1..2, `tercer_puesto` 1, `final` 1), and immutability of `categoria_id`, `fase`, and `orden_llave` on `update`.
 
 ## 2. Adversarial Payloads Covered in `firestore.rules.emulator.test.ts`
 1. Unauthenticated reads of `jugadores`, `planteles_privado`, `perfiles_usuario`, and `invitaciones_delegados` -> DENIED.
@@ -26,3 +29,4 @@
 6. User attempting to create `perfiles_usuario/{uid}` without an invitation, with an inactive invitation, or choosing a different `rol` or `equipo_id` than the invitation -> DENIED.
 7. Delegate attempting `get` or `list` on `jugadores` or on another team's `planteles_privado` -> DENIED (while reading own team's `planteles_privado` SUCCEEDS).
 8. Delegate attempting to `list` `invitaciones_delegados` or `get` another user's invitation -> DENIED.
+9. Playoffs: Admin creating/updating/deleting valid playoff matches SUCCEEDS while invalid deterministic IDs, out-of-range `orden_llave`, or mutating `orden_llave`/`fase` in-place -> DENIED; Delegate and unauthenticated users attempting to create/update/delete playoff matches -> DENIED (public `get`/`list` SUCCEEDS).

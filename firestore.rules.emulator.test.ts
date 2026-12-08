@@ -402,3 +402,128 @@ test('active delegate CAN enroll new player, reuse existing global player, and e
   adminDelBatch.delete(doc(adminDb, 'planteles_privado', `cat1__${JUG_EXISTING_GLOBAL}`));
   await assertSucceeds(adminDelBatch.commit());
 });
+
+// -----------------------------------------------------------------------------
+// Phase 2 · Paso 3: Playoffs (Admin-Only Writes & Unique Slot Enforcement)
+// -----------------------------------------------------------------------------
+test('playoffs: admin can create, update score, and delete valid playoff matches; invalid slot ID or orden_llave is rejected', async () => {
+  const adminDb = asAdmin();
+
+  const validSemi = partido({
+    fase: 'semis',
+    orden_llave: 1,
+    numero_fecha: 3,
+    zona_id: null,
+    estado: 'programado',
+  });
+
+  // Deterministic slot ID succeeds
+  await assertSucceeds(setDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), validSemi));
+
+  // Non-deterministic ID attempting to bypass UNIQUE(categoria_id, fase, orden_llave) is rejected
+  await assertFails(setDoc(doc(adminDb, 'partidos', 'random_semi_duplicate'), validSemi));
+
+  // Mismatched orden_llave vs doc ID is rejected
+  await assertFails(setDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__2'), validSemi));
+
+  // Missing orden_llave on playoff phase is rejected
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'playoff__cat1__final__1'),
+      partido({ fase: 'final', orden_llave: null, estado: 'programado' })
+    )
+  );
+
+  // Out-of-range orden_llave for phase (e.g., semis > 2 or final > 1) is rejected
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'playoff__cat1__semis__3'),
+      partido({ fase: 'semis', orden_llave: 3, estado: 'programado' })
+    )
+  );
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'playoff__cat1__final__2'),
+      partido({ fase: 'final', orden_llave: 2, estado: 'programado' })
+    )
+  );
+
+  // Regular match with non-null orden_llave is rejected
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'reg_with_llave'),
+      partido({ fase: 'regular', orden_llave: 1, estado: 'programado' })
+    )
+  );
+
+  // Admin can update playoff match score, but CANNOT mutate fase or orden_llave in place
+  await assertSucceeds(
+    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), {
+      estado: 'finalizado',
+      puntos_local: 82,
+      puntos_visitante: 76,
+    })
+  );
+  await assertFails(
+    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), { orden_llave: 2 })
+  );
+  await assertFails(
+    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), { fase: 'final' })
+  );
+
+  // Valid tercer_puesto and final succeed, and admin can delete
+  await assertSucceeds(
+    setDoc(
+      doc(adminDb, 'partidos', 'playoff__cat1__tercer_puesto__1'),
+      partido({ fase: 'tercer_puesto', orden_llave: 1, estado: 'programado' })
+    )
+  );
+  await assertSucceeds(
+    setDoc(
+      doc(adminDb, 'partidos', 'playoff__cat1__final__1'),
+      partido({ fase: 'final', orden_llave: 1, estado: 'programado' })
+    )
+  );
+  await assertSucceeds(deleteDoc(doc(adminDb, 'partidos', 'playoff__cat1__tercer_puesto__1')));
+});
+
+test('playoffs: delegate and unauthenticated users cannot create, update, or delete playoff matches; public can read', async () => {
+  const adminDb = asAdmin();
+  const playoffId = 'playoff__cat1__cuartos__1';
+  await assertSucceeds(
+    setDoc(
+      doc(adminDb, 'partidos', playoffId),
+      partido({ fase: 'cuartos', orden_llave: 1, estado: 'programado' })
+    )
+  );
+
+  // Public and delegates CAN read playoff matches
+  await assertSucceeds(getDoc(doc(asAnon(), 'partidos', playoffId)));
+  await assertSucceeds(getDoc(doc(asDelA(), 'partidos', playoffId)));
+
+  // Active delegate CANNOT create, update, or delete playoff matches
+  await assertFails(
+    setDoc(
+      doc(asDelA(), 'partidos', 'playoff__cat1__cuartos__2'),
+      partido({ fase: 'cuartos', orden_llave: 2, estado: 'programado' })
+    )
+  );
+  await assertFails(
+    updateDoc(doc(asDelA(), 'partidos', playoffId), {
+      estado: 'finalizado',
+      puntos_local: 80,
+      puntos_visitante: 70,
+    })
+  );
+  await assertFails(deleteDoc(doc(asDelA(), 'partidos', playoffId)));
+
+  // Anon CANNOT create, update, or delete playoff matches
+  await assertFails(
+    setDoc(
+      doc(asAnon(), 'partidos', 'playoff__cat1__cuartos__2'),
+      partido({ fase: 'cuartos', orden_llave: 2, estado: 'programado' })
+    )
+  );
+  await assertFails(updateDoc(doc(asAnon(), 'partidos', playoffId), { cancha: 'Hack' }));
+  await assertFails(deleteDoc(doc(asAnon(), 'partidos', playoffId)));
+});

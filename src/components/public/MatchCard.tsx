@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Equipo, InscripcionEquipo, Partido } from '../../domain/types';
+import { formatPartidoFaseLabel, isPlayoffFase } from '../../domain/playoffs';
 import { formatMatchDateTime, formatParciales } from '../../domain/validation';
 import { TeamAvatar } from '../shared/TeamAvatar';
 import { MATCH_STATUS_COLOR, MATCH_STATUS_LABEL, WoBadge } from '../shared/Badges';
@@ -111,11 +112,19 @@ export const MatchCard: React.FC<MatchCardProps> = ({
   return (
     <article
       className="bg-white border border-slate-200 rounded-2xl p-4 transition-colors hover:border-slate-300"
-      aria-label={`Fecha ${partido.numero_fecha}: ${localTeam?.nombre ?? 'Local'} contra ${visitTeam?.nombre ?? 'Visitante'}`}
+      aria-label={`${formatPartidoFaseLabel(partido)}: ${localTeam?.nombre ?? 'Local'} contra ${visitTeam?.nombre ?? 'Visitante'}`}
     >
       {/* Card Header: unboxed clean metadata per DESIGN_SYSTEM.md & zero-pill rule */}
       <div className="flex items-center justify-between gap-2 text-xs text-slate-500 pb-2.5 mb-2 border-b border-slate-100">
         <div className="flex items-center gap-1.5 min-w-0 truncate">
+          {isPlayoffFase(partido.fase) && (
+            <>
+              <span className="font-bold text-orange-600 shrink-0">
+                {formatPartidoFaseLabel(partido)}
+              </span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
           <span className="font-medium text-slate-700 tabular-nums">
             {formatMatchDateTime(partido.fecha_hora)}
           </span>

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import type { Equipo, InscripcionEquipo, Partido, Zona } from '../../domain/types';
+import { isPlayoffFase } from '../../domain/playoffs';
 import { MatchCard } from './MatchCard';
 
 interface FixtureViewProps {
@@ -28,10 +29,17 @@ export const FixtureView: React.FC<FixtureViewProps> = ({
   const equipoMap = useMemo(() => new Map(equipos.map((e) => [e.id, e])), [equipos]);
   const zonaMap = useMemo(() => new Map(zonas.map((z) => [z.id, z])), [zonas]);
 
+  const regularPartidos = useMemo(
+    () => partidos.filter((p) => !isPlayoffFase(p.fase)),
+    [partidos]
+  );
+
   const fechas = useMemo(() => {
-    const nums = Array.from(new Set(partidos.map((p) => p.numero_fecha))).sort((a, b) => a - b);
+    const nums = Array.from(new Set(regularPartidos.map((p) => p.numero_fecha))).sort(
+      (a, b) => a - b
+    );
     return nums;
-  }, [partidos]);
+  }, [regularPartidos]);
 
   const approvedInscripciones = useMemo(() => {
     return inscripciones
@@ -45,7 +53,7 @@ export const FixtureView: React.FC<FixtureViewProps> = ({
   }, [inscripciones, equipoMap]);
 
   const filteredPartidos = useMemo(() => {
-    return partidos
+    return regularPartidos
       .filter((p) => {
         if (selectedFecha !== 'all' && p.numero_fecha !== Number(selectedFecha)) {
           return false;
@@ -63,7 +71,7 @@ export const FixtureView: React.FC<FixtureViewProps> = ({
         if (a.numero_fecha !== b.numero_fecha) return a.numero_fecha - b.numero_fecha;
         return a.fecha_hora.localeCompare(b.fecha_hora);
       });
-  }, [partidos, selectedFecha, selectedTeamId]);
+  }, [regularPartidos, selectedFecha, selectedTeamId]);
 
   const groupedByFecha = useMemo(() => {
     const groups = new Map<number, Partido[]>();

@@ -1,14 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarDays, Lock, ShieldCheck, Trophy, Users, Eye } from 'lucide-react';
+import { CalendarDays, GitBranch, Lock, ShieldCheck, Trophy, Users, Eye } from 'lucide-react';
 import type { PublicTournamentSnapshot } from '../../domain/types';
 import { selectDefaultTournament } from '../../domain/validation';
 import { TORNEO_ESTADO_LABEL } from '../shared/Badges';
 import { FixtureView } from './FixtureView';
 import { StandingsView } from './StandingsView';
+import { PlayoffsView } from './PlayoffsView';
 import { TeamsView } from './TeamsView';
 import { TeamProfileView } from './TeamProfileView';
 
-export type PublicTab = 'fixture' | 'posiciones' | 'equipos';
+export type PublicTab = 'fixture' | 'posiciones' | 'playoffs' | 'equipos';
 
 interface PublicPortalProps {
   data: PublicTournamentSnapshot;
@@ -102,6 +103,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   const navItems: Array<{ id: PublicTab; label: string; icon: React.ReactNode }> = [
     { id: 'fixture', label: 'Fixture', icon: <CalendarDays className="w-5 h-5" /> },
     { id: 'posiciones', label: 'Posiciones', icon: <Trophy className="w-5 h-5" /> },
+    { id: 'playoffs', label: 'Playoffs', icon: <GitBranch className="w-5 h-5" /> },
     { id: 'equipos', label: 'Equipos', icon: <Users className="w-5 h-5" /> },
   ];
 
@@ -375,6 +377,14 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             partidos={partidosForCategoria}
             onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
           />
+        ) : activeTab === 'playoffs' ? (
+          <PlayoffsView
+            categoriaNombre={activeCategoria.nombre}
+            partidos={partidosForCategoria}
+            inscripciones={inscripcionesForCategoria}
+            equipos={data.equipos}
+            onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
+          />
         ) : (
           <TeamsView
             torneo={activeTorneo}
@@ -394,7 +404,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
         aria-label="Navegación móvil"
       >
-        <div className="grid grid-cols-3 h-16">
+        <div className="grid grid-cols-4 h-16">
           {navItems.map((item) => {
             const active = activeTab === item.id && !selectedTeamInscripcionId;
             return (

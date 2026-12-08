@@ -1,0 +1,212 @@
+import type { Partido, PartidoFase } from './types';
+
+export type PlayoffFase = 'octavos' | 'cuartos' | 'semis' | 'tercer_puesto' | 'final';
+
+export interface PlayoffFaseMeta {
+  fase: PlayoffFase;
+  label: string;
+  shortLabel: string;
+  maxSlots: number;
+  roundOrder: number;
+}
+
+export const PLAYOFF_FASE_LIST: PlayoffFase[] = [
+  'octavos',
+  'cuartos',
+  'semis',
+  'tercer_puesto',
+  'final',
+];
+
+export const MAIN_BRACKET_FASES: PlayoffFase[] = ['octavos', 'cuartos', 'semis', 'final'];
+
+export const PLAYOFF_FASE_CONFIG: Record<PlayoffFase, PlayoffFaseMeta> = {
+  octavos: {
+    fase: 'octavos',
+    label: 'Octavos de Final',
+    shortLabel: 'Octavos',
+    maxSlots: 8,
+    roundOrder: 1,
+  },
+  cuartos: {
+    fase: 'cuartos',
+    label: 'Cuartos de Final',
+    shortLabel: 'Cuartos',
+    maxSlots: 4,
+    roundOrder: 2,
+  },
+  semis: {
+    fase: 'semis',
+    label: 'Semifinales',
+    shortLabel: 'Semis',
+    maxSlots: 2,
+    roundOrder: 3,
+  },
+  final: {
+    fase: 'final',
+    label: 'Final',
+    shortLabel: 'Final',
+    maxSlots: 1,
+    roundOrder: 4,
+  },
+  tercer_puesto: {
+    fase: 'tercer_puesto',
+    label: '3er Puesto',
+    shortLabel: '3er Puesto',
+    maxSlots: 1,
+    roundOrder: 5,
+  },
+};
+
+export function isPlayoffFase(fase: PartidoFase): fase is PlayoffFase {
+  return fase !== 'regular';
+}
+
+export function isValidOrdenLlave(fase: PartidoFase, ordenLlave: number | null | undefined): boolean {
+  if (fase === 'regular') {
+    return ordenLlave === null || ordenLlave === undefined;
+  }
+  if (typeof ordenLlave !== 'number' || !Number.isInteger(ordenLlave)) {
+    return false;
+  }
+  const max = PLAYOFF_FASE_CONFIG[fase].maxSlots;
+  return ordenLlave >= 1 && ordenLlave <= max;
+}
+
+/**
+ * Deterministic Firestore document ID enforcing UNIQUE(categoria_id, fase, orden_llave)
+ * for playoff matches at the database and security-rules layer.
+ */
+export function makePlayoffPartidoId(
+  categoriaId: string,
+  fase: PlayoffFase,
+  ordenLlave: number
+): string {
+  return `playoff__${categoriaId}__${fase}__${ordenLlave}`;
+}
+
+export function checkPlayoffSlotConflict(
+  partidosInCategory: Partido[],
+  fase: PlayoffFase,
+  ordenLlave: number,
+  excludePartidoId?: string
+): Partido | null {
+  return (
+    partidosInCategory.find(
+      (p) => p.fase === fase && p.orden_llave === ordenLlave && p.id !== excludePartidoId
+    ) ?? null
+  );
+}
+
+export function formatPartidoFaseLabel(
+  partido: Pick<Partido, 'fase' | 'numero_fecha' | 'orden_llave'>
+): string {
+  if (!isPlayoffFase(partido.fase)) {
+    return `Fecha ${partido.numero_fecha}`;
+  }
+  const meta = PLAYOFF_FASE_CONFIG[partido.fase];
+  if (meta.maxSlots === 1) {
+    return meta.label;
+  }
+  return partido.orden_llave ? `${meta.label} · Llave #${partido.orden_llave}` : meta.label;
+}
+
+export function getPlayoffWinnerId(partido: Partido): string | null {
+  if (partido.estado === 'wo_local') return partido.local_id;
+  if (partido.estado === 'wo_visitante') return partido.visitante_id;
+  if (
+    partido.estado === 'finalizado' &&
+    partido.puntos_local !== null &&
+    partido.puntos_visitante !== null
+  ) {
+    if (partido.puntos_local > partido.puntos_visitante) return partido.local_id;
+    if (partido.puntos_visitante > partido.puntos_local) return partido.visitante_id;
+  }
+  return null;
+}
+
+export interface BracketSlot {
+  fase: PlayoffFase;
+  ordenLlave: number;
+  partido: Partido | null;
+}
+
+export interface BracketRoundColumn {
+  fase: PlayoffFase;
+  label: string;
+  shortLabel: string;
+  slots: BracketSlot[];
+}
+
+export interface PlayoffBracketStructure {
+  hasPlayoffs: boolean;
+  rounds: BracketRoundColumn[];
+  thirdPlaceMatch: Partido | null;
+  championInscripcionId: string | null;
+}
+
+/**
+ * Builds a deterministic, responsive bracket structure for a category.
+ * Includes columns from the earliest populated main phase (octavos/cuartos/semis/final)
+ * through Final, filling unscheduled slots with null placeholders so bracket lines align.
+ */
+export function buildPlayoffBracket(partidosInCategory: Partido[]): PlayoffBracketStructure {
+  const playoffMatches = partidosInCategory.filter((p) => isPlayoffFase(p.fase));
+  if (playoffMatches.length === 0) {
+    return {
+      hasPlayoffs: false,
+      rounds: [],
+      thirdPlaceMatch: null,
+      championInscripcionId: null,
+    };
+  }
+
+  const thirdPlaceMatch =
+    playoffMatches.find((p) => p.fase === 'tercer_puesto') ?? null;
+
+  const mainMatches = playoffMatches.filter((p) => p.fase !== 'tercer_puesto');
+  let earliestIdx = MAIN_BRACKET_FASES.length - 1;
+  for (const m of mainMatches) {
+    const idx = MAIN_BRACKET_FASES.indexOf(m.fase as PlayoffFase);
+    if (idx !== -1 && idx < earliestIdx) {
+      earliestIdx = idx;
+    }
+  }
+
+  const rounds: BracketRoundColumn[] =
+    mainMatches.length === 0
+      ? []
+      : MAIN_BRACKET_FASES.slice(earliestIdx).map((fase) => {
+          const meta = PLAYOFF_FASE_CONFIG[fase];
+          const matchesBySlot = new Map<number, Partido>();
+          for (const m of mainMatches) {
+            if (m.fase === fase && typeof m.orden_llave === 'number') {
+              matchesBySlot.set(m.orden_llave, m);
+            }
+          }
+          const slots: BracketSlot[] = [];
+          for (let slot = 1; slot <= meta.maxSlots; slot += 1) {
+            slots.push({
+              fase,
+              ordenLlave: slot,
+              partido: matchesBySlot.get(slot) ?? null,
+            });
+          }
+          return {
+            fase,
+            label: meta.label,
+            shortLabel: meta.shortLabel,
+            slots,
+          };
+        });
+
+  const finalMatch = mainMatches.find((p) => p.fase === 'final') ?? null;
+  const championInscripcionId = finalMatch ? getPlayoffWinnerId(finalMatch) : null;
+
+  return {
+    hasPlayoffs: true,
+    rounds,
+    thirdPlaceMatch,
+    championInscripcionId,
+  };
+}

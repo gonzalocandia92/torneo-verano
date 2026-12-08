@@ -48,6 +48,12 @@ import {
   validateMatchResult,
 } from '../domain/validation';
 import { buildSeedDataset } from '../domain/seedData';
+import {
+  PLAYOFF_FASE_CONFIG,
+  isPlayoffFase,
+  isValidOrdenLlave,
+  makePlayoffPartidoId,
+} from '../domain/playoffs';
 
 function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -1132,6 +1138,13 @@ export async function savePartido(
   if (!Number.isInteger(input.numero_fecha) || input.numero_fecha < 1) {
     throw new Error('El número de fecha debe ser un entero mayor o igual a 1.');
   }
+  if (!isValidOrdenLlave(input.fase, input.orden_llave)) {
+    throw new Error(
+      isPlayoffFase(input.fase)
+        ? `Seleccioná un orden de llave válido (1 a ${PLAYOFF_FASE_CONFIG[input.fase].maxSlots}) para ${PLAYOFF_FASE_CONFIG[input.fase].label}.`
+        : 'Los partidos de fase regular no deben tener orden de llave.'
+    );
+  }
 
   const scoreValidation = validateMatchResult({
     estado: input.estado,
@@ -1143,13 +1156,17 @@ export async function savePartido(
     throw new Error(scoreValidation.error || 'Resultado inválido.');
   }
 
-  const id = input.id || generateId('partido');
+  const playoffFase = isPlayoffFase(input.fase) ? input.fase : null;
+  const targetId = playoffFase
+    ? makePlayoffPartidoId(input.categoria_id, playoffFase, input.orden_llave!)
+    : input.id || generateId('partido');
+
   const payload = {
     categoria_id: input.categoria_id,
-    zona_id: input.zona_id || null,
+    zona_id: playoffFase ? null : input.zona_id || null,
     fase: input.fase,
     numero_fecha: input.numero_fecha,
-    orden_llave: input.orden_llave ?? null,
+    orden_llave: playoffFase ? input.orden_llave! : null,
     local_id: input.local_id,
     visitante_id: input.visitante_id,
     fecha_hora: input.fecha_hora,
@@ -1174,17 +1191,61 @@ export async function savePartido(
     tiempos_muertos_visitante: input.tiempos_muertos_visitante ?? 0,
   };
 
-  const path = `partidos/${id}`;
+  const slotConflictMessage = playoffFase
+    ? PLAYOFF_FASE_CONFIG[playoffFase].maxSlots === 1
+      ? `Ya existe un partido cargado para ${PLAYOFF_FASE_CONFIG[playoffFase].label} en esta categoría.`
+      : `Ya existe un partido cargado para ${PLAYOFF_FASE_CONFIG[playoffFase].label} · Llave #${input.orden_llave} en esta categoría.`
+    : '';
+
+  const path = `partidos/${targetId}`;
   try {
-    if (input.id) {
-      const { categoria_id: _immutable, ...updatable } = payload;
-      void _immutable;
-      await updateDoc(doc(db, 'partidos', id), updatable);
-    } else {
-      await setDoc(doc(db, 'partidos', id), payload);
+    if (!input.id) {
+      if (playoffFase) {
+        const targetRef = doc(db, 'partidos', targetId);
+        await runTransaction(db, async (tx) => {
+          const existingSnap = await tx.get(targetRef);
+          if (existingSnap.exists()) {
+            throw new Error(slotConflictMessage);
+          }
+          tx.set(targetRef, payload);
+        });
+      } else {
+        await setDoc(doc(db, 'partidos', targetId), payload);
+      }
+      return targetId;
     }
-    return id;
+
+    // Editing an existing match: if playoff phase or orden_llave changed, move atomically
+    if (playoffFase && input.id !== targetId) {
+      const oldRef = doc(db, 'partidos', input.id);
+      const targetRef = doc(db, 'partidos', targetId);
+      await runTransaction(db, async (tx) => {
+        const existingSnap = await tx.get(targetRef);
+        if (existingSnap.exists()) {
+          throw new Error(slotConflictMessage);
+        }
+        tx.set(targetRef, payload);
+        tx.delete(oldRef);
+      });
+      return targetId;
+    }
+
+    // In-place update: omit immutable categoria_id, fase, orden_llave per Firestore Rules
+    const {
+      categoria_id: _immutableCat,
+      fase: _immutableFase,
+      orden_llave: _immutableOrden,
+      ...updatable
+    } = payload;
+    void _immutableCat;
+    void _immutableFase;
+    void _immutableOrden;
+    await updateDoc(doc(db, 'partidos', targetId), updatable);
+    return targetId;
   } catch (error) {
+    if (error instanceof Error && error.message.includes('Ya existe un partido cargado')) {
+      throw error;
+    }
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }

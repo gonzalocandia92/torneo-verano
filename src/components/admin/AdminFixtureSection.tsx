@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   Calculator,
+  CalendarDays,
   Check,
   ClipboardCheck,
   FileText,
+  GitBranch,
+  Info,
   Pencil,
   Plus,
   Trash2,
@@ -22,6 +25,14 @@ import {
   getSuggestedWoScore,
   validateMatchResult,
 } from '../../domain/validation';
+import {
+  PLAYOFF_FASE_CONFIG,
+  PLAYOFF_FASE_LIST,
+  checkPlayoffSlotConflict,
+  formatPartidoFaseLabel,
+  isPlayoffFase,
+  type PlayoffFase,
+} from '../../domain/playoffs';
 import { deletePartido, savePartido } from '../../services/tournamentService';
 import { MATCH_STATUS_COLOR, MATCH_STATUS_LABEL, WoBadge } from '../shared/Badges';
 import { MatchSheetModal } from '../shared/MatchSheetModal';
@@ -32,10 +43,15 @@ interface AdminFixtureSectionProps {
   onRefresh: () => Promise<void>;
 }
 
+type FixtureSectionMode = 'regular' | 'playoffs';
+
 interface FixtureFormState {
   id: string;
+  mode: FixtureSectionMode;
   zona_id: string;
   numero_fecha: number;
+  playoff_fase: PlayoffFase;
+  orden_llave: number;
   local_id: string;
   visitante_id: string;
   fecha_hora: string;
@@ -59,12 +75,16 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
 }) => {
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
+  const [sectionMode, setSectionMode] = useState<FixtureSectionMode>('regular');
 
   const [showMatchForm, setShowMatchForm] = useState(false);
   const [matchForm, setMatchForm] = useState<FixtureFormState>({
     id: '',
+    mode: 'regular',
     zona_id: '',
     numero_fecha: 1,
+    playoff_fase: 'semis',
+    orden_llave: 1,
     local_id: '',
     visitante_id: '',
     fecha_hora: '2027-01-28T21:00',
@@ -108,13 +128,43 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     [data.inscripciones, activeCategoriaId]
   );
 
-  const partidos = useMemo(
-    () =>
-      data.partidos
-        .filter((p) => p.categoria_id === activeCategoriaId)
-        .sort((a, b) => a.numero_fecha - b.numero_fecha || a.fecha_hora.localeCompare(b.fecha_hora)),
+  const partidosCategoria = useMemo(
+    () => data.partidos.filter((p) => p.categoria_id === activeCategoriaId),
     [data.partidos, activeCategoriaId]
   );
+
+  const regularPartidos = useMemo(
+    () =>
+      partidosCategoria
+        .filter((p) => !isPlayoffFase(p.fase))
+        .sort((a, b) => a.numero_fecha - b.numero_fecha || a.fecha_hora.localeCompare(b.fecha_hora)),
+    [partidosCategoria]
+  );
+
+  const playoffPartidos = useMemo(
+    () =>
+      partidosCategoria
+        .filter((p) => isPlayoffFase(p.fase))
+        .sort((a, b) => {
+          const orderA = PLAYOFF_FASE_CONFIG[a.fase as PlayoffFase].roundOrder;
+          const orderB = PLAYOFF_FASE_CONFIG[b.fase as PlayoffFase].roundOrder;
+          if (orderA !== orderB) return orderA - orderB;
+          return (a.orden_llave ?? 99) - (b.orden_llave ?? 99);
+        }),
+    [partidosCategoria]
+  );
+
+  const playoffGroupedByFase = useMemo(() => {
+    const groups: Array<{ fase: PlayoffFase; label: string; matches: Partido[] }> = [];
+    const displayOrder: PlayoffFase[] = ['octavos', 'cuartos', 'semis', 'final', 'tercer_puesto'];
+    for (const fase of displayOrder) {
+      const matches = playoffPartidos.filter((p) => p.fase === fase);
+      if (matches.length > 0) {
+        groups.push({ fase, label: PLAYOFF_FASE_CONFIG[fase].label, matches });
+      }
+    }
+    return groups;
+  }, [playoffPartidos]);
 
   const getTeamName = (inscripcionId: string) => {
     const ins = inscripcionMap.get(inscripcionId);
@@ -122,26 +172,63 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     return equipoMap.get(ins.equipo_id)?.nombre ?? 'Equipo';
   };
 
+  const getFirstAvailableSlot = (fase: PlayoffFase, excludeId?: string): number => {
+    const maxSlots = PLAYOFF_FASE_CONFIG[fase].maxSlots;
+    for (let slot = 1; slot <= maxSlots; slot += 1) {
+      if (!checkPlayoffSlotConflict(playoffPartidos, fase, slot, excludeId)) {
+        return slot;
+      }
+    }
+    return 1;
+  };
+
   const openCreateMatch = () => {
-    const nextFecha = partidos.length > 0 ? Math.max(...partidos.map((p) => p.numero_fecha)) : 1;
-    setMatchForm({
-      id: '',
-      zona_id: zonas[0]?.id ?? '',
-      numero_fecha: nextFecha,
-      local_id: inscripciones[0]?.id ?? '',
-      visitante_id: inscripciones[1]?.id ?? '',
-      fecha_hora: '2027-01-28T21:00',
-      cancha: 'Cancha 1',
-    });
+    if (sectionMode === 'playoffs') {
+      const defaultFase: PlayoffFase = 'semis';
+      const freeSlot = getFirstAvailableSlot(defaultFase);
+      setMatchForm({
+        id: '',
+        mode: 'playoffs',
+        zona_id: '',
+        numero_fecha: PLAYOFF_FASE_CONFIG[defaultFase].roundOrder,
+        playoff_fase: defaultFase,
+        orden_llave: freeSlot,
+        local_id: inscripciones[0]?.id ?? '',
+        visitante_id: inscripciones[1]?.id ?? '',
+        fecha_hora: '2027-02-20T21:00',
+        cancha: 'Cancha 1',
+      });
+    } else {
+      const nextFecha =
+        regularPartidos.length > 0
+          ? Math.max(...regularPartidos.map((p) => p.numero_fecha))
+          : 1;
+      setMatchForm({
+        id: '',
+        mode: 'regular',
+        zona_id: zonas[0]?.id ?? '',
+        numero_fecha: nextFecha,
+        playoff_fase: 'semis',
+        orden_llave: 1,
+        local_id: inscripciones[0]?.id ?? '',
+        visitante_id: inscripciones[1]?.id ?? '',
+        fecha_hora: '2027-01-28T21:00',
+        cancha: 'Cancha 1',
+      });
+    }
     setShowMatchForm(true);
     setFeedback(null);
   };
 
   const openEditMatchSchedule = (p: Partido) => {
+    const playoffFase: PlayoffFase = isPlayoffFase(p.fase) ? p.fase : 'semis';
     setMatchForm({
       id: p.id,
+      mode: isPlayoffFase(p.fase) ? 'playoffs' : 'regular',
       zona_id: p.zona_id ?? '',
       numero_fecha: p.numero_fecha,
+      playoff_fase: playoffFase,
+      orden_llave: isPlayoffFase(p.fase) ? (p.orden_llave ?? 1) : 1,
       local_id: p.local_id,
       visitante_id: p.visitante_id,
       fecha_hora: p.fecha_hora.slice(0, 16),
@@ -151,22 +238,45 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     setFeedback(null);
   };
 
+  const currentSlotConflict = useMemo(() => {
+    if (!showMatchForm || matchForm.mode !== 'playoffs') return null;
+    return checkPlayoffSlotConflict(
+      playoffPartidos,
+      matchForm.playoff_fase,
+      matchForm.orden_llave,
+      matchForm.id || undefined
+    );
+  }, [showMatchForm, matchForm, playoffPartidos]);
+
   const handleSaveMatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCategoriaId) return;
+    if (matchForm.mode === 'playoffs' && currentSlotConflict) {
+      setFeedback({
+        type: 'err',
+        text: `La llave seleccionada ya está ocupada por ${getTeamName(currentSlotConflict.local_id)} vs ${getTeamName(currentSlotConflict.visitante_id)}. Elegí otro orden de llave.`,
+      });
+      return;
+    }
+
     setSaving(true);
     setFeedback(null);
     try {
       const existing = matchForm.id
         ? data.partidos.find((m) => m.id === matchForm.id)
         : undefined;
+      const isPO = matchForm.mode === 'playoffs';
+      const fase = isPO ? matchForm.playoff_fase : 'regular';
+
       await savePartido({
         id: matchForm.id || undefined,
         categoria_id: activeCategoriaId,
-        zona_id: matchForm.zona_id || null,
-        fase: existing?.fase ?? 'regular',
-        numero_fecha: Number(matchForm.numero_fecha),
-        orden_llave: existing?.orden_llave ?? null,
+        zona_id: isPO ? null : matchForm.zona_id || null,
+        fase,
+        numero_fecha: isPO
+          ? PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].roundOrder
+          : Number(matchForm.numero_fecha),
+        orden_llave: isPO ? Number(matchForm.orden_llave) : null,
         local_id: matchForm.local_id,
         visitante_id: matchForm.visitante_id,
         fecha_hora:
@@ -188,7 +298,13 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       setShowMatchForm(false);
       setFeedback({
         type: 'ok',
-        text: matchForm.id ? 'Partido actualizado.' : 'Partido agregado al fixture.',
+        text: isPO
+          ? matchForm.id
+            ? 'Cruce de Playoff actualizado.'
+            : 'Cruce de Playoff agregado al cuadro de llaves.'
+          : matchForm.id
+            ? 'Partido actualizado.'
+            : 'Partido agregado al fixture.',
       });
     } catch (err) {
       setFeedback({
@@ -300,10 +416,13 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         parciales_json: parciales,
       });
       await onRefresh();
+      const wasPlayoff = isPlayoffFase(partido.fase);
       setResultModal(null);
       setFeedback({
         type: 'ok',
-        text: 'Resultado guardado. La tabla de posiciones pública se recalculó automáticamente.',
+        text: wasPlayoff
+          ? 'Resultado de Playoff guardado. El cuadro de llaves público se actualizó automáticamente (sin afectar la tabla regular).'
+          : 'Resultado guardado. La tabla de posiciones pública se recalculó automáticamente.',
       });
     } catch (err) {
       setResultError(err instanceof Error ? err.message : 'Error al guardar resultado.');
@@ -318,7 +437,10 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       await deletePartido(id);
       await onRefresh();
       setConfirmDeleteId(null);
-      setFeedback({ type: 'ok', text: 'Partido eliminado del fixture.' });
+      setFeedback({
+        type: 'ok',
+        text: sectionMode === 'playoffs' ? 'Cruce de Playoff eliminado.' : 'Partido eliminado del fixture.',
+      });
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -329,15 +451,106 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     }
   };
 
+  const renderMatchRow = (p: Partido) => {
+    const isFinished =
+      p.estado === 'finalizado' || p.estado === 'wo_local' || p.estado === 'wo_visitante';
+    const isWo = p.estado === 'wo_local' || p.estado === 'wo_visitante';
+    const parcialesStr = formatParciales(p.parciales_json);
+
+    return (
+      <div
+        key={p.id}
+        className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+      >
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="font-bold text-slate-800">{formatPartidoFaseLabel(p)}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{formatMatchDateTime(p.fecha_hora)}</span>
+            <span aria-hidden="true">·</span>
+            <span>{p.cancha}</span>
+            <span aria-hidden="true">·</span>
+            <span className={`font-semibold ${MATCH_STATUS_COLOR[p.estado]}`}>
+              {MATCH_STATUS_LABEL[p.estado]}
+            </span>
+            {isWo && <WoBadge />}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-slate-900">
+            <span>{getTeamName(p.local_id)}</span>
+            <span className="font-display text-xl font-bold text-orange-600 tabular-nums px-1.5">
+              {isFinished && p.puntos_local !== null && p.puntos_visitante !== null
+                ? `${p.puntos_local} - ${p.puntos_visitante}`
+                : 'vs'}
+            </span>
+            <span>{getTeamName(p.visitante_id)}</span>
+          </div>
+
+          {parcialesStr && (
+            <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+              Parciales: {parcialesStr}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSheetPartido(p)}
+            className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 min-h-[40px] whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5 text-orange-600" />
+            Ver Planilla
+          </button>
+          <button
+            type="button"
+            onClick={() => openResultModal(p)}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 min-h-[40px] whitespace-nowrap"
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" />
+            {isFinished ? 'Editar Resultado' : 'Cargar Resultado'}
+          </button>
+          <button
+            type="button"
+            onClick={() => openEditMatchSchedule(p)}
+            aria-label={`Editar datos de ${getTeamName(p.local_id)} vs ${getTeamName(p.visitante_id)}`}
+            className="p-2 text-slate-400 hover:text-slate-900 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
+          >
+            <Pencil className="w-4 h-4" />
+          </button>
+          {confirmDeleteId === p.id ? (
+            <button
+              type="button"
+              onClick={() => void handleDeletePartido(p.id)}
+              aria-label="Confirmar eliminar partido"
+              className="p-2 text-red-600 hover:bg-red-50 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
+            >
+              <Check className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteId(p.id)}
+              aria-label="Eliminar partido"
+              className="p-2 text-slate-400 hover:text-red-600 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold text-slate-950 tracking-tight">
-            Fixture y Carga de Resultados
+            Fixture, Playoffs y Resultados
           </h1>
           <p className="text-sm text-slate-500">
-            Programá jornadas y cargá marcadores finales o W.O. para recalcular la tabla automáticamente.
+            Programá jornadas regulares o llaves eliminatorias y cargá marcadores finales o W.O.
           </p>
         </div>
         <button
@@ -347,7 +560,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
-          Nuevo Partido
+          {sectionMode === 'playoffs' ? 'Nuevo Cruce de Playoff' : 'Nuevo Partido'}
         </button>
       </div>
 
@@ -364,44 +577,96 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         </div>
       )}
 
-      {/* Context Selector */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="fix-torneo" className="block text-xs font-semibold text-slate-600 mb-1">
-            Torneo
-          </label>
-          <select
-            id="fix-torneo"
-            value={activeTorneoId}
-            onChange={(e) => {
-              setSelectedTorneoId(e.target.value);
-              setSelectedCategoriaId('');
-            }}
-            className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
-          >
-            {data.torneos.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.nombre}
-              </option>
-            ))}
-          </select>
+      {/* Context Selector + Phase Mode Toggle */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="fix-torneo" className="block text-xs font-semibold text-slate-600 mb-1">
+              Torneo
+            </label>
+            <select
+              id="fix-torneo"
+              value={activeTorneoId}
+              onChange={(e) => {
+                setSelectedTorneoId(e.target.value);
+                setSelectedCategoriaId('');
+                setShowMatchForm(false);
+              }}
+              className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
+            >
+              {data.torneos.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.nombre}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="fix-cat" className="block text-xs font-semibold text-slate-600 mb-1">
+              Categoría
+            </label>
+            <select
+              id="fix-cat"
+              value={activeCategoriaId}
+              onChange={(e) => {
+                setSelectedCategoriaId(e.target.value);
+                setShowMatchForm(false);
+              }}
+              className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
+            >
+              {categorias.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nombre}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-        <div>
-          <label htmlFor="fix-cat" className="block text-xs font-semibold text-slate-600 mb-1">
-            Categoría
-          </label>
-          <select
-            id="fix-cat"
-            value={activeCategoriaId}
-            onChange={(e) => setSelectedCategoriaId(e.target.value)}
-            className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
-          >
-            {categorias.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.nombre}
-              </option>
-            ))}
-          </select>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+          <div className="inline-flex p-1 bg-slate-100 rounded-xl" role="tablist" aria-label="Tipo de partidos">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sectionMode === 'regular'}
+              onClick={() => {
+                setSectionMode('regular');
+                setShowMatchForm(false);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap ${
+                sectionMode === 'regular'
+                  ? 'bg-white text-slate-950 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              Fase Regular ({regularPartidos.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sectionMode === 'playoffs'}
+              onClick={() => {
+                setSectionMode('playoffs');
+                setShowMatchForm(false);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap ${
+                sectionMode === 'playoffs'
+                  ? 'bg-white text-slate-950 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5 text-orange-600" />
+              Playoffs ({playoffPartidos.length})
+            </button>
+          </div>
+
+          {sectionMode === 'playoffs' && (
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+              <Info className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+              <span>Los cruces de Playoffs no modifican la tabla de Fase Regular.</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -413,7 +678,13 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="text-xl font-bold text-slate-900">
-              {matchForm.id ? 'Editar Partido' : 'Programar Partido'}
+              {matchForm.mode === 'playoffs'
+                ? matchForm.id
+                  ? 'Editar Cruce de Playoff'
+                  : 'Programar Cruce de Playoff'
+                : matchForm.id
+                  ? 'Editar Partido'
+                  : 'Programar Partido'}
             </h2>
             <button
               type="button"
@@ -426,42 +697,111 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div>
-              <label htmlFor="m-zona" className="block text-xs font-semibold text-slate-700 mb-1">
-                Zona
-              </label>
-              <select
-                id="m-zona"
-                value={matchForm.zona_id}
-                onChange={(e) => setMatchForm((p) => ({ ...p, zona_id: e.target.value }))}
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
-              >
-                <option value="">Sin zona</option>
-                {zonas.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {z.nombre}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {matchForm.mode === 'playoffs' ? (
+              <>
+                <div>
+                  <label htmlFor="m-fase" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Instancia de Playoff *
+                  </label>
+                  <select
+                    id="m-fase"
+                    value={matchForm.playoff_fase}
+                    onChange={(e) => {
+                      const nextFase = e.target.value as PlayoffFase;
+                      const freeSlot = getFirstAvailableSlot(nextFase, matchForm.id || undefined);
+                      setMatchForm((p) => ({
+                        ...p,
+                        playoff_fase: nextFase,
+                        orden_llave: freeSlot,
+                      }));
+                    }}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white font-semibold"
+                  >
+                    {PLAYOFF_FASE_LIST.map((f) => (
+                      <option key={f} value={f}>
+                        {PLAYOFF_FASE_CONFIG[f].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div>
-              <label htmlFor="m-fecha" className="block text-xs font-semibold text-slate-700 mb-1">
-                Número de Fecha *
-              </label>
-              <input
-                id="m-fecha"
-                type="number"
-                min={1}
-                max={100}
-                required
-                value={matchForm.numero_fecha}
-                onChange={(e) =>
-                  setMatchForm((p) => ({ ...p, numero_fecha: Number(e.target.value) }))
-                }
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums"
-              />
-            </div>
+                <div>
+                  <label htmlFor="m-llave" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Orden de Llave *
+                  </label>
+                  <select
+                    id="m-llave"
+                    value={matchForm.orden_llave}
+                    onChange={(e) =>
+                      setMatchForm((p) => ({ ...p, orden_llave: Number(e.target.value) }))
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white tabular-nums"
+                  >
+                    {Array.from(
+                      { length: PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].maxSlots },
+                      (_, idx) => idx + 1
+                    ).map((slot) => {
+                      const occupied = checkPlayoffSlotConflict(
+                        playoffPartidos,
+                        matchForm.playoff_fase,
+                        slot,
+                        matchForm.id || undefined
+                      );
+                      const slotLabel =
+                        PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].maxSlots === 1
+                          ? 'Partido único (#1)'
+                          : `Llave #${slot}`;
+                      return (
+                        <option key={slot} value={slot}>
+                          {occupied
+                            ? `${slotLabel} (Ocupada: ${getTeamName(occupied.local_id)} vs ${getTeamName(occupied.visitante_id)})`
+                            : `${slotLabel} (Disponible)`}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label htmlFor="m-zona" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Zona
+                  </label>
+                  <select
+                    id="m-zona"
+                    value={matchForm.zona_id}
+                    onChange={(e) => setMatchForm((p) => ({ ...p, zona_id: e.target.value }))}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="">Sin zona</option>
+                    {zonas.map((z) => (
+                      <option key={z.id} value={z.id}>
+                        {z.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="m-fecha" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Número de Fecha *
+                  </label>
+                  <input
+                    id="m-fecha"
+                    type="number"
+                    min={1}
+                    max={100}
+                    required
+                    value={matchForm.numero_fecha}
+                    onChange={(e) =>
+                      setMatchForm((p) => ({ ...p, numero_fecha: Number(e.target.value) }))
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums"
+                  />
+                </div>
+              </>
+            )}
 
             <div>
               <label htmlFor="m-cancha" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -534,6 +874,17 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             </div>
           </div>
 
+          {currentSlotConflict && (
+            <div
+              role="alert"
+              className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900"
+            >
+              Esa llave ya está ocupada por {getTeamName(currentSlotConflict.local_id)} vs{' '}
+              {getTeamName(currentSlotConflict.visitante_id)}. Cada categoría y fase admite un único
+              cruce por orden de llave.
+            </div>
+          )}
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -544,118 +895,63 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 min-h-[44px]"
+              disabled={saving || Boolean(currentSlotConflict)}
+              className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
             >
-              {saving ? 'Guardando...' : 'Guardar Partido'}
+              {saving
+                ? 'Guardando...'
+                : matchForm.mode === 'playoffs'
+                  ? 'Guardar Cruce'
+                  : 'Guardar Partido'}
             </button>
           </div>
         </form>
       )}
 
-      {/* Matches Table */}
-      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-        {partidos.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">
+      {/* Matches List: Regular vs Playoffs */}
+      {sectionMode === 'regular' ? (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          {regularPartidos.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              {inscripciones.length < 2
+                ? 'Necesitás al menos 2 equipos aprobados en la categoría para crear partidos.'
+                : 'Todavía no hay partidos de fase regular cargados en esta categoría.'}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">{regularPartidos.map(renderMatchRow)}</div>
+          )}
+        </div>
+      ) : playoffGroupedByFase.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
+          <GitBranch className="w-8 h-8 text-slate-300 mx-auto" />
+          <h2 className="text-lg font-bold text-slate-900">Todavía no hay cruces de Playoffs</h2>
+          <p className="text-sm text-slate-500 max-w-md mx-auto">
             {inscripciones.length < 2
-              ? 'Necesitás al menos 2 equipos aprobados en la categoría para crear partidos.'
-              : 'Todavía no hay partidos cargados en esta categoría.'}
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {partidos.map((p) => {
-              const isFinished =
-                p.estado === 'finalizado' || p.estado === 'wo_local' || p.estado === 'wo_visitante';
-              const isWo = p.estado === 'wo_local' || p.estado === 'wo_visitante';
-              const parcialesStr = formatParciales(p.parciales_json);
-
-              return (
-                <div
-                  key={p.id}
-                  className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span className="font-bold text-slate-800">Fecha {p.numero_fecha}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{formatMatchDateTime(p.fecha_hora)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{p.cancha}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className={`font-semibold ${MATCH_STATUS_COLOR[p.estado]}`}>
-                        {MATCH_STATUS_LABEL[p.estado]}
-                      </span>
-                      {isWo && <WoBadge />}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-slate-900">
-                      <span>{getTeamName(p.local_id)}</span>
-                      <span className="font-display text-xl font-bold text-orange-600 tabular-nums px-1.5">
-                        {isFinished && p.puntos_local !== null && p.puntos_visitante !== null
-                          ? `${p.puntos_local} - ${p.puntos_visitante}`
-                          : 'vs'}
-                      </span>
-                      <span>{getTeamName(p.visitante_id)}</span>
-                    </div>
-
-                    {parcialesStr && (
-                      <div className="font-mono text-[11px] text-slate-500 tabular-nums">
-                        Parciales: {parcialesStr}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setSheetPartido(p)}
-                      className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 min-h-[40px] whitespace-nowrap"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-orange-600" />
-                      Ver Planilla
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openResultModal(p)}
-                      className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 min-h-[40px] whitespace-nowrap"
-                    >
-                      <ClipboardCheck className="w-3.5 h-3.5" />
-                      {isFinished ? 'Editar Resultado' : 'Cargar Resultado'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditMatchSchedule(p)}
-                      aria-label={`Editar fecha y cancha de ${getTeamName(p.local_id)} vs ${getTeamName(p.visitante_id)}`}
-                      className="p-2 text-slate-400 hover:text-slate-900 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    {confirmDeleteId === p.id ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePartido(p.id)}
-                        aria-label="Confirmar eliminar partido"
-                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
-                      >
-                        <Check className="w-4 h-4" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(p.id)}
-                        aria-label="Eliminar partido"
-                        className="p-2 text-slate-400 hover:text-red-600 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+              ? 'Necesitás al menos 2 equipos aprobados en la categoría para armar llaves eliminatorias.'
+              : 'Usá el botón "Nuevo Cruce de Playoff" para programar Octavos, Cuartos, Semifinales, 3er Puesto o Final.'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {playoffGroupedByFase.map((group) => (
+            <section
+              key={group.fase}
+              className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
+            >
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h2 className="font-display text-lg font-bold text-slate-900 tracking-tight">
+                  {group.label}
+                </h2>
+                <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                  {group.matches.length} / {PLAYOFF_FASE_CONFIG[group.fase].maxSlots}{' '}
+                  {PLAYOFF_FASE_CONFIG[group.fase].maxSlots === 1 ? 'partido' : 'llaves'}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100">{group.matches.map(renderMatchRow)}</div>
+            </section>
+          ))}
+        </div>
+      )}
 
       {/* Post-Match Result Modal */}
       {resultModal && (
@@ -675,7 +971,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                   Resultado del Partido
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Fecha {resultModal.partido.numero_fecha} · {resultModal.partido.cancha}
+                  {formatPartidoFaseLabel(resultModal.partido)} · {resultModal.partido.cancha}
                 </p>
               </div>
               <button
@@ -707,9 +1003,13 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                 onChange={(e) => handleResultStatusChange(e.target.value as PartidoEstado)}
                 className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-orange-600"
               >
-                <option value="finalizado">Finalizado (2 pts ganador / 1 pt perdedor)</option>
-                <option value="wo_local">W.O. Local — gana Local 20-0 (2 pts / 0 pts)</option>
-                <option value="wo_visitante">W.O. Visitante — gana Visitante 0-20 (0 pts / 2 pts)</option>
+                <option value="finalizado">
+                  {isPlayoffFase(resultModal.partido.fase)
+                    ? 'Finalizado (avanza el ganador)'
+                    : 'Finalizado (2 pts ganador / 1 pt perdedor)'}
+                </option>
+                <option value="wo_local">W.O. Local — gana Local 20-0</option>
+                <option value="wo_visitante">W.O. Visitante — gana Visitante 0-20</option>
                 <option value="programado">Programado (sin resultado)</option>
                 <option value="postergado">Postergado (sin resultado)</option>
               </select>

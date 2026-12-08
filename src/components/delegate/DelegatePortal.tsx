@@ -25,6 +25,7 @@ import {
   isRosterDeadlinePassed,
   normalizeDni,
 } from '../../domain/validation';
+import { formatPartidoFaseLabel, isPlayoffFase } from '../../domain/playoffs';
 import { useAuth } from '../../context/AuthContext';
 import {
   delegateAddOrUpdatePlantelJugador,
@@ -168,7 +169,12 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
           p.categoria_id === activeEntry.ins.categoria_id &&
           (p.local_id === activeEntry.ins.id || p.visitante_id === activeEntry.ins.id)
       )
-      .sort((a, b) => a.numero_fecha - b.numero_fecha || a.fecha_hora.localeCompare(b.fecha_hora));
+      .sort((a, b) => {
+        const aPO = isPlayoffFase(a.fase) ? 1 : 0;
+        const bPO = isPlayoffFase(b.fase) ? 1 : 0;
+        if (aPO !== bPO) return aPO - bPO;
+        return a.numero_fecha - b.numero_fecha || a.fecha_hora.localeCompare(b.fecha_hora);
+      });
   }, [data.partidos, activeEntry]);
 
   const deadlineIso = activeEntry?.torneo?.fecha_limite_lista ?? null;
@@ -490,7 +496,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
                           <div className="space-y-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                               <span className="font-bold text-slate-800">
-                                Fecha {p.numero_fecha}
+                                {formatPartidoFaseLabel(p)}
                               </span>
                               <span aria-hidden="true">·</span>
                               <span className="tabular-nums">

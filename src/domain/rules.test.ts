@@ -4,6 +4,14 @@ import { calculateStandings } from './standings';
 import { buildSeedDataset } from './seedData';
 import { buildMatchSheetTeamData } from './matchSheet';
 import {
+  buildPlayoffBracket,
+  checkPlayoffSlotConflict,
+  formatPartidoFaseLabel,
+  getPlayoffWinnerId,
+  isValidOrdenLlave,
+  makePlayoffPartidoId,
+} from './playoffs';
+import {
   checkRosterDniConflict,
   deriveJugadorIdFromDni,
   formatNombreCompleto,
@@ -510,3 +518,198 @@ test('Match Sheet builder: orders by dorsal, filters disabled players, counts CO
   assert.equal(rivalSheet.players.length, 7);
   assert.ok(rivalSheet.players.every((p) => p.dni === null));
 });
+
+test('Playoffs NEVER affect regular-season standings (including finished and W.O. matches in all playoff phases)', () => {
+  const seed = buildSeedDataset();
+  const catId = seed.categorias[0].id;
+  const zonaId = seed.zonas[0].id;
+
+  const baseline = calculateStandings({
+    inscripciones: seed.inscripciones,
+    equipos: seed.equipos,
+    partidos: seed.partidos,
+    scoring: seed.torneos[0],
+    categoriaId: catId,
+    zonaId,
+  });
+
+  const playoffMatches: Partido[] = [
+    {
+      ...seed.partidos[0],
+      id: makePlayoffPartidoId(catId, 'octavos', 1),
+      zona_id: null,
+      fase: 'octavos',
+      numero_fecha: 1,
+      orden_llave: 1,
+      local_id: `${catId}__eq_hindu`,
+      visitante_id: `${catId}__eq_regatas`,
+      estado: 'finalizado',
+      puntos_local: 110,
+      puntos_visitante: 40,
+    },
+    {
+      ...seed.partidos[0],
+      id: makePlayoffPartidoId(catId, 'cuartos', 1),
+      zona_id: zonaId, // even if someone passed a zona_id, fase !== 'regular' MUST exclude it
+      fase: 'cuartos',
+      numero_fecha: 2,
+      orden_llave: 1,
+      local_id: `${catId}__eq_sarmiento`,
+      visitante_id: `${catId}__eq_vsm`,
+      estado: 'wo_local',
+      puntos_local: 20,
+      puntos_visitante: 0,
+    },
+    {
+      ...seed.partidos[0],
+      id: makePlayoffPartidoId(catId, 'semis', 1),
+      zona_id: null,
+      fase: 'semis',
+      numero_fecha: 3,
+      orden_llave: 1,
+      local_id: `${catId}__eq_regatas`,
+      visitante_id: `${catId}__eq_vsm`,
+      estado: 'finalizado',
+      puntos_local: 85,
+      puntos_visitante: 79,
+    },
+    {
+      ...seed.partidos[0],
+      id: makePlayoffPartidoId(catId, 'tercer_puesto', 1),
+      zona_id: null,
+      fase: 'tercer_puesto',
+      numero_fecha: 5,
+      orden_llave: 1,
+      local_id: `${catId}__eq_hindu`,
+      visitante_id: `${catId}__eq_sarmiento`,
+      estado: 'wo_visitante',
+      puntos_local: 0,
+      puntos_visitante: 20,
+    },
+    {
+      ...seed.partidos[0],
+      id: makePlayoffPartidoId(catId, 'final', 1),
+      zona_id: null,
+      fase: 'final',
+      numero_fecha: 4,
+      orden_llave: 1,
+      local_id: `${catId}__eq_regatas`,
+      visitante_id: `${catId}__eq_sarmiento`,
+      estado: 'finalizado',
+      puntos_local: 92,
+      puntos_visitante: 88,
+    },
+  ];
+
+  const withPlayoffs = calculateStandings({
+    inscripciones: seed.inscripciones,
+    equipos: seed.equipos,
+    partidos: [...seed.partidos, ...playoffMatches],
+    scoring: seed.torneos[0],
+    categoriaId: catId,
+    zonaId,
+  });
+
+  assert.deepEqual(withPlayoffs, baseline);
+});
+
+test('Playoffs domain: orden_llave bounds, deterministic slot IDs, conflict detection, and bracket structure', () => {
+  const seed = buildSeedDataset();
+  const catId = seed.categorias[0].id;
+
+  // orden_llave bounds
+  assert.equal(isValidOrdenLlave('regular', null), true);
+  assert.equal(isValidOrdenLlave('regular', 1), false);
+  assert.equal(isValidOrdenLlave('octavos', 1), true);
+  assert.equal(isValidOrdenLlave('octavos', 8), true);
+  assert.equal(isValidOrdenLlave('octavos', 9), false);
+  assert.equal(isValidOrdenLlave('cuartos', 4), true);
+  assert.equal(isValidOrdenLlave('cuartos', 5), false);
+  assert.equal(isValidOrdenLlave('semis', 2), true);
+  assert.equal(isValidOrdenLlave('semis', 3), false);
+  assert.equal(isValidOrdenLlave('final', 1), true);
+  assert.equal(isValidOrdenLlave('final', 2), false);
+  assert.equal(isValidOrdenLlave('tercer_puesto', 1), true);
+  assert.equal(isValidOrdenLlave('tercer_puesto', 0), false);
+
+  // Deterministic slot IDs
+  const semi1Id = makePlayoffPartidoId(catId, 'semis', 1);
+  assert.equal(semi1Id, `playoff__${catId}__semis__1`);
+
+  // Empty bracket when only regular matches exist
+  const emptyBracket = buildPlayoffBracket(seed.partidos);
+  assert.equal(emptyBracket.hasPlayoffs, false);
+  assert.equal(emptyBracket.rounds.length, 0);
+  assert.equal(emptyBracket.championInscripcionId, null);
+
+  const semi1: Partido = {
+    ...seed.partidos[0],
+    id: semi1Id,
+    zona_id: null,
+    fase: 'semis',
+    numero_fecha: 3,
+    orden_llave: 1,
+    local_id: `${catId}__eq_regatas`,
+    visitante_id: `${catId}__eq_hindu`,
+    estado: 'finalizado',
+    puntos_local: 81,
+    puntos_visitante: 74,
+  };
+  const finalMatch: Partido = {
+    ...seed.partidos[0],
+    id: makePlayoffPartidoId(catId, 'final', 1),
+    zona_id: null,
+    fase: 'final',
+    numero_fecha: 4,
+    orden_llave: 1,
+    local_id: `${catId}__eq_regatas`,
+    visitante_id: `${catId}__eq_vsm`,
+    estado: 'wo_visitante',
+    puntos_local: 0,
+    puntos_visitante: 20,
+  };
+  const thirdPlace: Partido = {
+    ...seed.partidos[0],
+    id: makePlayoffPartidoId(catId, 'tercer_puesto', 1),
+    zona_id: null,
+    fase: 'tercer_puesto',
+    numero_fecha: 5,
+    orden_llave: 1,
+    local_id: `${catId}__eq_hindu`,
+    visitante_id: `${catId}__eq_sarmiento`,
+    estado: 'programado',
+    puntos_local: null,
+    puntos_visitante: null,
+  };
+
+  // Conflict detection per (categoria, fase, orden_llave)
+  assert.equal(checkPlayoffSlotConflict([semi1, finalMatch], 'semis', 1)?.id, semi1Id);
+  assert.equal(checkPlayoffSlotConflict([semi1, finalMatch], 'semis', 1, semi1Id), null);
+  assert.equal(checkPlayoffSlotConflict([semi1, finalMatch], 'semis', 2), null);
+
+  // Winner & label formatting
+  assert.equal(getPlayoffWinnerId(semi1), `${catId}__eq_regatas`);
+  assert.equal(getPlayoffWinnerId(finalMatch), `${catId}__eq_vsm`);
+  assert.equal(getPlayoffWinnerId(thirdPlace), null);
+  assert.equal(formatPartidoFaseLabel(semi1), 'Semifinales · Llave #1');
+  assert.equal(formatPartidoFaseLabel(finalMatch), 'Final');
+  assert.equal(formatPartidoFaseLabel(thirdPlace), '3er Puesto');
+  assert.equal(formatPartidoFaseLabel(seed.partidos[0]), 'Fecha 1');
+
+  // Bracket builder creates balanced Semis (2 slots: 1 filled, 2 null placeholder) -> Final (1 slot)
+  // and separates 3er Puesto + champion
+  const bracket = buildPlayoffBracket([...seed.partidos, semi1, finalMatch, thirdPlace]);
+  assert.equal(bracket.hasPlayoffs, true);
+  assert.deepEqual(
+    bracket.rounds.map((r) => r.fase),
+    ['semis', 'final']
+  );
+  assert.equal(bracket.rounds[0].slots.length, 2);
+  assert.equal(bracket.rounds[0].slots[0].partido?.id, semi1Id);
+  assert.equal(bracket.rounds[0].slots[1].partido, null);
+  assert.equal(bracket.rounds[1].slots.length, 1);
+  assert.equal(bracket.rounds[1].slots[0].partido?.id, finalMatch.id);
+  assert.equal(bracket.thirdPlaceMatch?.id, thirdPlace.id);
+  assert.equal(bracket.championInscripcionId, `${catId}__eq_vsm`);
+});
+

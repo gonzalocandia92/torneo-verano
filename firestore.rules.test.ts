@@ -96,5 +96,16 @@ test('Basketball no-tie, self-match, and strict W.O. score direction rules are e
 test('Composite key uniqueness and safe HTTP(S) URLs are enforced', () => {
   assert.ok(rulesSource.includes("inscripcionId == (data.categoria_id + '__' + data.equipo_id)"));
   assert.ok(rulesSource.includes("plantelId == (data.categoria_id + '__' + data.jugador_id)"));
+  assert.ok(
+    rulesSource.includes(
+      "partidoId == ('playoff__' + data.categoria_id + '__' + data.fase + '__' + string(data.orden_llave))"
+    )
+  );
   assert.ok(rulesSource.includes("matches('^https?://.+')"));
+});
+
+test('Playoff matches enforce valid orden_llave bounds and immutable fase/orden_llave on update', () => {
+  assert.ok(rulesSource.includes('function isValidPlayoffSlot(data, partidoId)'));
+  assert.ok(rulesSource.includes('incoming().fase == existing().fase'));
+  assert.ok(rulesSource.includes("incoming().get('orden_llave', null) == existing().get('orden_llave', null)"));
 });
