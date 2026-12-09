@@ -19,9 +19,13 @@
 7. **Playoffs Slot Uniqueness & Write Permissions (`partidos`)**:
    - Only active Admins (`isAdmin()`) can create, update, or delete playoff matches (`octavos`, `cuartos`, `semis`, `tercer_puesto`, `final`); public and delegates have read-only access.
    - `UNIQUE(categoria_id, fase, orden_llave)` is enforced atomically in Firestore Rules via deterministic document ID `playoff__{categoria_id}__{fase}__{orden_llave}`, strict `orden_llave` phase bounds (`octavos` 1..8, `cuartos` 1..4, `semis` 1..2, `tercer_puesto` 1, `final` 1), and immutability of `categoria_id`, `fase`, and `orden_llave` on `update`.
-8. **Public Scorers Stats (`estadisticas_partido`)**:
-   - Public read (`get`/`list`, lazily queried by `categoria_id` only when opening the Goleadores tab) and strictly Admin-only writes (`create`/`update`/`delete`).
-   - Strict schema `hasOnly(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])` (zero DNI or personal data), opaque `jugador_id` (`jug_<20-hex>`), deterministic composite ID `{partido_id}__{jugador_id}`, integer `puntos` in `[0, 200]`, and immutable foreign keys on `update`.
+8. **Public Scorers Stats (`estadisticas_partido` & `public_stats`)**:
+   - Base `estadisticas_partido` keeps strict schema `hasOnly(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])`, Admin-only writes, and zero PII.
+   - Precomputed `public_stats/{categoriaId}` stores `{ categoria_id, partidos, actualizado_en }` (strict `hasOnly`, `partidos.size() <= 400`, `allow get`, `allow list: if false`, Admin-only write/delete) so the Goleadores tab costs 1 read per category.
+9. **Precomputed Public Snapshots (`public_snapshots`) & Reserved IDs**:
+   - `public_snapshots/_index` (`torneos.size() <= 100`), `public_snapshots/_equipos` (`equipos.size() <= 400`), and `public_snapshots/{torneoId}` (`categorias <= 50`, `zonas <= 200`, `inscripciones <= 300`, `partidos <= 800`) allow public `get`, forbid `list` (`allow list: if false`), and restrict create/update/delete strictly to active Admins (`isAdmin()`).
+   - Tournament IDs `_index` and `_equipos` are explicitly rejected on `/torneos/{torneoId}` to prevent document ID collision with reserved snapshot docs.
+   - No `equipos` or `planteles` are duplicated inside `public_snapshots/{torneoId}` (zero PII, < 1 MiB worst case).
 
 ## 2. Adversarial Payloads Covered in `firestore.rules.emulator.test.ts`
 1. Unauthenticated reads of `jugadores`, `planteles_privado`, `perfiles_usuario`, and `invitaciones_delegados` -> DENIED.
@@ -34,4 +38,5 @@
 8. Delegate attempting to `list` `invitaciones_delegados` or `get` another user's invitation -> DENIED.
 9. Playoffs: Admin creating/updating/deleting valid playoff matches SUCCEEDS while invalid deterministic IDs, out-of-range `orden_llave`, or mutating `orden_llave`/`fase` in-place -> DENIED; Delegate and unauthenticated users attempting to create/update/delete playoff matches -> DENIED (public `get`/`list` SUCCEEDS).
 10. Goleadores (`estadisticas_partido`): Anon `get`/`list` SUCCEEDS; Admin `create`/`update`/`delete` SUCCEEDS; Delegate and Anon writes -> DENIED; extra/PII fields (`dni`, `nombre`, `extra`), negative/float/string/>200 `puntos`, bad IDs, and immutable key updates -> DENIED.
+11. Precomputed Public Docs (`public_snapshots` & `public_stats`): Anon `get` SUCCEEDS; Anon & Admin `list` -> DENIED; Admin valid create/update/delete SUCCEEDS; invalid top-level fields (`planteles`, `extra`) and map sizes exceeding limits -> DENIED; Delegate & Anon writes -> DENIED; creating `/torneos/_index` or `/torneos/_equipos` -> DENIED.
 

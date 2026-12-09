@@ -382,6 +382,52 @@ service cloud.firestore {
         && isValidId(data.creado_por);
     }
 
+    function isReservedPublicSnapshotId(id) {
+      return id in ['_index', '_equipos'];
+    }
+
+    function isValidPublicIndex(data) {
+      return data.keys().hasAll(['torneos', 'actualizado_en'])
+        && data.keys().hasOnly(['torneos', 'actualizado_en'])
+        && data.torneos is map
+        && data.torneos.size() <= 100
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidPublicEquipos(data) {
+      return data.keys().hasAll(['equipos', 'actualizado_en'])
+        && data.keys().hasOnly(['equipos', 'actualizado_en'])
+        && data.equipos is map
+        && data.equipos.size() <= 400
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidPublicTorneoSnapshot(data) {
+      return data.keys().hasAll([
+          'torneo', 'categorias', 'zonas', 'inscripciones', 'partidos', 'actualizado_en'
+        ])
+        && data.keys().hasOnly([
+          'torneo', 'categorias', 'zonas', 'inscripciones', 'partidos', 'actualizado_en'
+        ])
+        && data.torneo is map
+        && data.torneo.size() <= 20
+        && data.categorias is map && data.categorias.size() <= 50
+        && data.zonas is map && data.zonas.size() <= 200
+        && data.inscripciones is map && data.inscripciones.size() <= 300
+        && data.partidos is map && data.partidos.size() <= 800
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidPublicStats(data, categoriaId) {
+      return data.keys().hasAll(['categoria_id', 'partidos', 'actualizado_en'])
+        && data.keys().hasOnly(['categoria_id', 'partidos', 'actualizado_en'])
+        && isValidId(data.categoria_id)
+        && data.categoria_id == categoriaId
+        && data.partidos is map
+        && data.partidos.size() <= 400
+        && data.actualizado_en is timestamp;
+    }
+
     function isValidBootstrap(data) {
       return data.keys().hasAll(['firstAdminUid', 'initialized'])
         && data.keys().hasOnly(['firstAdminUid', 'initialized'])
@@ -390,13 +436,60 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Precomputed Public Snapshot & Stats Collections (Public get, No list, Admin write)
+    // -------------------------------------------------------------------------
+    match /public_snapshots/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create: if isVerified() && isValidId(docId) && (
+        (docId == '_index' && isValidPublicIndex(incoming()))
+        || (docId == '_equipos' && isValidPublicEquipos(incoming()))
+        || (!isReservedPublicSnapshotId(docId) && isValidPublicTorneoSnapshot(incoming()))
+      ) && isAdmin();
+      allow update: if isVerified() && isValidId(docId) && (
+        (
+          docId == '_index'
+          && isValidPublicIndex(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['torneos', 'actualizado_en'])
+        )
+        || (
+          docId == '_equipos'
+          && isValidPublicEquipos(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['equipos', 'actualizado_en'])
+        )
+        || (
+          !isReservedPublicSnapshotId(docId)
+          && isValidPublicTorneoSnapshot(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'torneo', 'categorias', 'zonas', 'inscripciones', 'partidos', 'actualizado_en'
+          ])
+        )
+      ) && isAdmin();
+      allow delete: if isVerified() && isValidId(docId) && isAdmin();
+    }
+
+    match /public_stats/{categoriaId} {
+      allow get: if isValidId(categoriaId);
+      allow list: if false;
+      allow create: if isVerified() && isValidId(categoriaId)
+        && isValidPublicStats(incoming(), categoriaId) && isAdmin();
+      allow update: if isVerified() && isValidId(categoriaId)
+        && isValidPublicStats(incoming(), categoriaId) && isAdmin()
+        && incoming().categoria_id == existing().categoria_id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['partidos', 'actualizado_en']);
+      allow delete: if isVerified() && isValidId(categoriaId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
     // Public Read + Admin (and scoped Delegate) Write Tournament Collections
     // -------------------------------------------------------------------------
     match /torneos/{torneoId} {
       allow get: if isValidId(torneoId);
       allow list: if true;
-      allow create: if isVerified() && isValidId(torneoId) && isValidTorneo(incoming()) && isAdmin();
-      allow update: if isVerified() && isValidId(torneoId) && isValidTorneo(incoming()) && isAdmin()
+      allow create: if isVerified() && isValidId(torneoId)
+        && !isReservedPublicSnapshotId(torneoId) && isValidTorneo(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(torneoId)
+        && !isReservedPublicSnapshotId(torneoId) && isValidTorneo(incoming()) && isAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'nombre', 'slug', 'fecha_inicio', 'fecha_fin', 'fecha_limite_lista',
           'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url'

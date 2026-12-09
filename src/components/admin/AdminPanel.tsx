@@ -1,21 +1,24 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   Database,
   ExternalLink,
   LayoutDashboard,
   LogOut,
   Menu,
+  RefreshCw,
+  RotateCcw,
   Shield,
   Trophy,
   Users,
   X,
 } from 'lucide-react';
-import type { Jugador, PublicTournamentSnapshot } from '../../domain/types';
+import type { PublicTournamentSnapshot } from '../../domain/types';
 import { useAuth } from '../../context/AuthContext';
 import {
-  fetchAllJugadores,
-  migrateLegacyDniRecords,
+  rebuildPublicSnapshots,
+  resetDevDataWithSeed,
   seedDatabaseFromSpec,
 } from '../../services/tournamentService';
 import { AdminTorneosSection } from './AdminTorneosSection';
@@ -39,42 +42,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const { user, logout } = useAuth();
   const [section, setSection] = useState<AdminSection>('resumen');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [jugadores, setJugadores] = useState<Jugador[]>([]);
+
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
 
-  const loadAdminData = useCallback(async () => {
-    try {
-      const migrated = await migrateLegacyDniRecords();
-      if (migrated > 0) {
-        await onRefreshPublic();
-      }
-      const list = await fetchAllJugadores();
-      setJugadores(list);
-    } catch (err) {
-      console.error('Error al cargar padrón de jugadores:', err);
-    }
-  }, [onRefreshPublic]);
+  const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildMessage, setRebuildMessage] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
-  useEffect(() => {
-    void loadAdminData();
-  }, [loadAdminData]);
-
-  const handleRefreshAll = useCallback(async () => {
-    await Promise.all([onRefreshPublic(), loadAdminData()]);
-  }, [onRefreshPublic, loadAdminData]);
+  const [showResetBox, setShowResetBox] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [resetProgress, setResetProgress] = useState<string>('');
+  const [resetMessage, setResetMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
 
   const handleLoadSeedData = async () => {
     setSeeding(true);
     setSeedMessage(null);
     try {
       const summary = await seedDatabaseFromSpec();
-      await handleRefreshAll();
+      await onRefreshPublic();
       setSeedMessage({
         type: 'ok',
-        text: `Datos de prueba cargados en Firestore: ${summary.torneos} torneo, ${summary.equipos} equipos, ${summary.jugadores} jugadores por DNI y ${summary.partidos} partidos.`,
+        text: `Datos de prueba cargados en Firestore: ${summary.torneos} torneo, ${summary.equipos} equipos, ${summary.jugadores} jugadores por DNI y ${summary.partidos} partidos (documentos públicos regenerados).`,
       });
     } catch (err) {
       setSeedMessage({
@@ -83,6 +79,55 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
     } finally {
       setSeeding(false);
+    }
+  };
+
+  const handleRebuildPublicSnapshots = async () => {
+    setRebuilding(true);
+    setRebuildMessage(null);
+    try {
+      const res = await rebuildPublicSnapshots();
+      await onRefreshPublic();
+      setRebuildMessage({
+        type: 'ok',
+        text: `Datos públicos reconstruidos: ${res.torneos} ${res.torneos === 1 ? 'torneo' : 'torneos'}, ${res.equipos} equipos y ${res.statsDocs} ${res.statsDocs === 1 ? 'categoría' : 'categorías'} de goleadores.`,
+      });
+    } catch (err) {
+      setRebuildMessage({
+        type: 'err',
+        text:
+          err instanceof Error ? err.message : 'No se pudieron reconstruir los datos públicos.',
+      });
+    } finally {
+      setRebuilding(false);
+    }
+  };
+
+  const handleResetDevData = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (resetConfirmText.trim() !== 'REINICIAR') return;
+    setResetting(true);
+    setResetMessage(null);
+    setResetProgress('Iniciando reinicio...');
+    try {
+      const res = await resetDevDataWithSeed((msg) => setResetProgress(msg));
+      await onRefreshPublic();
+      setResetConfirmText('');
+      setShowResetBox(false);
+      setResetProgress('');
+      setResetMessage({
+        type: 'ok',
+        text: `Reinicio completado: se borraron ${res.deletedDocs} documentos, se recargó el seed (${res.torneos} torneo, ${res.equipos} equipos, ${res.jugadores} jugadores, ${res.partidos} partidos) y se regeneraron los datos públicos.`,
+      });
+    } catch (err) {
+      setResetMessage({
+        type: 'err',
+        text:
+          err instanceof Error ? err.message : 'No se pudo completar el reinicio de datos.',
+      });
+    } finally {
+      setResetting(false);
+      setResetProgress('');
     }
   };
 
@@ -98,6 +143,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSection(next);
     setMobileMenuOpen(false);
   };
+
+  const busyAny = seeding || rebuilding || resetting;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
@@ -251,7 +298,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </p>
             </div>
 
-            {/* KPIs */}
+            {/* KPIs (computed strictly from compact public snapshots, 0 extra reads) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white border border-slate-200 rounded-2xl p-4">
                 <div className="text-xs font-semibold text-slate-500">Torneos</div>
@@ -260,15 +307,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                <div className="text-xs font-semibold text-slate-500">Equipos Globales</div>
+                <div className="text-xs font-semibold text-slate-500">Categorías</div>
                 <div className="font-display text-3xl font-bold text-slate-950 tabular-nums mt-1">
-                  {data.equipos.length}
+                  {data.categorias.length}
                 </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                <div className="text-xs font-semibold text-slate-500">Jugadores (DNI)</div>
+                <div className="text-xs font-semibold text-slate-500">Equipos Globales</div>
                 <div className="font-display text-3xl font-bold text-slate-950 tabular-nums mt-1">
-                  {jugadores.length}
+                  {data.equipos.length}
                 </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-2xl p-4">
@@ -287,13 +334,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     Datos de Prueba (SEED_DATA)
                   </h2>
                   <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-                    Cargá en Firestore el <strong>Torneo de Verano 2027</strong> (Primera Masculino · Zona Única), los 4 equipos (Regatas, Hindú, Sarmiento y Villa San Martín), 9 jugadores por DNI con marcas <strong className="text-amber-700">CONF</strong> y los 4 partidos de Fecha 1 y Fecha 2. Operación idempotente: no duplica registros.
+                    Cargá en Firestore el <strong>Torneo de Verano 2027</strong> (Primera Masculino · Zona Única), los 4 equipos (Regatas, Hindú, Sarmiento y Villa San Martín), 9 jugadores por DNI con marcas <strong className="text-amber-700">CONF</strong>, los partidos regulares y cruces de Playoffs, y regenerá los documentos públicos. Operación idempotente.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleLoadSeedData()}
-                  disabled={seeding}
+                  disabled={busyAny}
                   className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 transition-colors min-h-[48px] whitespace-nowrap shrink-0"
                 >
                   <Database className="w-4 h-4" />
@@ -313,6 +360,141 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {seedMessage.text}
                 </div>
               )}
+            </div>
+
+            {/* Public Snapshots Maintenance & Dev Reset */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Rebuild Public Data */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-bold text-slate-950 tracking-tight">
+                    Sincronización del Portal Público
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Los documentos públicos (<code>public_snapshots</code> y <code>public_stats</code>) se actualizan automáticamente en cada guardado. Usá esta acción de recuperación solo si necesitás regenerarlos desde las colecciones base.
+                  </p>
+                </div>
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleRebuildPublicSnapshots()}
+                    disabled={busyAny}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${rebuilding ? 'animate-spin' : ''}`} />
+                    {rebuilding ? 'Reconstruyendo...' : 'Reconstruir datos públicos'}
+                  </button>
+
+                  {rebuildMessage && (
+                    <div
+                      role={rebuildMessage.type === 'err' ? 'alert' : 'status'}
+                      className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border ${
+                        rebuildMessage.type === 'ok'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-red-50 border-red-200 text-red-800'
+                      }`}
+                    >
+                      {rebuildMessage.text}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Dev-only Reset Data */}
+              <div className="bg-white border border-red-200 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-red-700">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <h2 className="text-lg font-bold tracking-tight">
+                      Reiniciar datos de prueba
+                    </h2>
+                  </div>
+                  <p className="text-xs font-semibold text-red-700">
+                    Solo para desarrollo. Borra todos los datos del torneo.
+                  </p>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Elimina en lotes de hasta 500 operaciones los torneos, categorías, zonas, equipos, inscripciones, planteles, padrón, partidos, estadísticas y documentos públicos, y vuelve a cargar el Seed. No borra usuarios, configuración del sistema ni invitaciones de delegados.
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Nota: el reinicio lee los documentos para poder borrarlos; no lo ejecutes repetidamente para cuidar la cuota diaria.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  {!showResetBox ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowResetBox(true);
+                        setResetConfirmText('');
+                        setResetMessage(null);
+                      }}
+                      disabled={busyAny}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-red-300 bg-red-50 text-red-800 text-xs font-semibold hover:bg-red-100 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Reiniciar datos de prueba
+                    </button>
+                  ) : (
+                    <form onSubmit={handleResetDevData} className="space-y-2.5 p-3.5 rounded-xl bg-red-50/70 border border-red-200">
+                      <label
+                        htmlFor="admin-reset-confirm"
+                        className="block text-xs font-semibold text-red-900"
+                      >
+                        Escribí <code className="font-mono font-bold">REINICIAR</code> para confirmar el borrado total:
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          id="admin-reset-confirm"
+                          type="text"
+                          value={resetConfirmText}
+                          onChange={(e) => setResetConfirmText(e.target.value)}
+                          disabled={resetting}
+                          placeholder="REINICIAR"
+                          autoComplete="off"
+                          className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-white border border-red-200 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-600"
+                        />
+                        <button
+                          type="submit"
+                          disabled={resetting || resetConfirmText.trim() !== 'REINICIAR'}
+                          className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 min-h-[42px] whitespace-nowrap"
+                        >
+                          {resetting ? 'Reiniciando...' : 'Confirmar borrado'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowResetBox(false);
+                            setResetConfirmText('');
+                          }}
+                          disabled={resetting}
+                          className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-50 min-h-[42px]"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                      {resetProgress && (
+                        <p className="text-xs font-medium text-red-800" role="status">
+                          {resetProgress}
+                        </p>
+                      )}
+                    </form>
+                  )}
+
+                  {resetMessage && (
+                    <div
+                      role={resetMessage.type === 'err' ? 'alert' : 'status'}
+                      className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border ${
+                        resetMessage.type === 'ok'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-red-50 border-red-200 text-red-800'
+                      }`}
+                    >
+                      {resetMessage.text}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Quick Navigation Cards */}
@@ -362,15 +544,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         {section === 'torneos' && (
-          <AdminTorneosSection data={data} onRefresh={handleRefreshAll} />
+          <AdminTorneosSection data={data} onRefresh={onRefreshPublic} />
         )}
 
         {section === 'equipos' && (
-          <AdminEquiposPlantelesSection
-            data={data}
-            jugadores={jugadores}
-            onRefresh={handleRefreshAll}
-          />
+          <AdminEquiposPlantelesSection data={data} onRefresh={onRefreshPublic} />
         )}
 
         {section === 'delegados' && user && (
@@ -378,11 +556,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         {section === 'fixture' && (
-          <AdminFixtureSection
-            data={data}
-            jugadores={jugadores}
-            onRefresh={handleRefreshAll}
-          />
+          <AdminFixtureSection data={data} onRefresh={onRefreshPublic} />
         )}
       </main>
     </div>

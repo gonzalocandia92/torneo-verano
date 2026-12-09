@@ -1,21 +1,30 @@
 import {
+  FieldPath,
   Timestamp,
   collection,
-  deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
   limit,
   query,
   runTransaction,
+  serverTimestamp,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, isBootstrapAdminEmail } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
+import {
+  PUBLIC_CACHE_KEYS,
+  clearPublicCache,
+  invalidatePublicCacheKey,
+  readPublicCache,
+  writePublicCache,
+} from '../lib/publicCache';
 import type {
   Categoria,
   Equipo,
@@ -27,6 +36,12 @@ import type {
   PerfilUsuario,
   PlantelJugador,
   PlantelJugadorPrivado,
+  PublicEquiposDoc,
+  PublicIndexDoc,
+  PublicStatLine,
+  PublicStatsDoc,
+  PublicTorneoDoc,
+  PublicTorneoSummary,
   PublicTournamentSnapshot,
   Torneo,
   Zona,
@@ -34,6 +49,7 @@ import type {
 import {
   deriveJugadorIdFromDni,
   formatNombreCompleto,
+  isReservedPublicSnapshotId,
   isSafeHttpUrl,
   isValidDni,
   isValidDorsal,
@@ -45,6 +61,7 @@ import {
   makePlantelId,
   normalizeDni,
   normalizeEmailKey,
+  selectDefaultTournament,
   slugify,
   validateMatchResult,
 } from '../domain/validation';
@@ -55,35 +72,44 @@ import {
   isValidOrdenLlave,
   makePlayoffPartidoId,
 } from '../domain/playoffs';
+import { isValidPlayerPoints, makeEstadisticaPartidoId } from '../domain/scorers';
 import {
-  isValidPlayerPoints,
-  makeEstadisticaPartidoId,
-} from '../domain/scorers';
+  buildPublicEquiposMap,
+  buildPublicIndexMap,
+  buildPublicStatsPayload,
+  buildPublicTorneoPayload,
+  publicDocsToSnapshot,
+  toPublicTorneoSummary,
+} from '../domain/publicSnapshots';
+
+const MAX_BATCH_OPS = 450;
 
 function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 
-function normalizeTimestampToIso(raw: unknown): string | null {
+/**
+ * Converts Firestore Timestamp to ISO string for UI consumption (current schema).
+ */
+function timestampToIso(raw: unknown): string | null {
   if (!raw) return null;
   if (raw instanceof Timestamp) {
     return raw.toDate().toISOString();
   }
   if (typeof raw === 'object' && raw !== null && 'toDate' in raw) {
-    const candidate = (raw as { toDate?: () => Date }).toDate;
-    if (typeof candidate === 'function') {
-      const d = candidate.call(raw);
+    const fn = (raw as { toDate?: () => Date }).toDate;
+    if (typeof fn === 'function') {
+      const d = fn.call(raw);
       return Number.isNaN(d.getTime()) ? null : d.toISOString();
     }
-  }
-  if (typeof raw === 'string') {
-    const d = new Date(raw);
-    return Number.isNaN(d.getTime()) ? null : d.toISOString();
   }
   return null;
 }
 
+/**
+ * Converts ISO string from UI input to Firestore Timestamp (or null) for writes.
+ */
 function toFirestoreTimestampOrNull(iso: string | null | undefined): Timestamp | null {
   if (!iso || !iso.trim()) return null;
   const d = new Date(iso);
@@ -103,74 +129,234 @@ function isPermissionDeniedError(error: unknown): boolean {
   );
 }
 
-/**
- * Public read-only snapshot for the spectator portal.
- * NEVER reads `jugadores`, `planteles_privado`, `invitaciones_delegados`, or `perfiles_usuario`.
- */
-export async function fetchPublicSnapshot(): Promise<PublicTournamentSnapshot> {
-  const loadCollection = async <T>(name: string, maxDocs = 250): Promise<T[]> => {
-    try {
-      const snap = await getDocs(query(collection(db, name), limit(maxDocs)));
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, name);
-    }
+function isNotFoundError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code ?? '';
+  return code === 'not-found';
+}
+
+function deserializeTorneoDoc(raw: Record<string, unknown>): PublicTorneoDoc {
+  const rawTorneo = (raw.torneo ?? {}) as Omit<Torneo, 'fecha_limite_lista'> & {
+    fecha_limite_lista?: unknown;
+  };
+  const torneo: Torneo = {
+    ...rawTorneo,
+    fecha_limite_lista: timestampToIso(rawTorneo.fecha_limite_lista),
   };
 
-  const [rawTorneos, categorias, zonas, equipos, inscripciones, rawPlanteles, partidos] =
-    await Promise.all([
-      loadCollection<Omit<Torneo, 'fecha_limite_lista'> & { fecha_limite_lista?: unknown }>(
-        'torneos',
-        100
-      ),
-      loadCollection<Categoria>('categorias', 150),
-      loadCollection<Zona>('zonas', 200),
-      loadCollection<Equipo>('equipos', 200),
-      loadCollection<InscripcionEquipo>('inscripciones_equipos', 300),
-      loadCollection<
-        PlantelJugador & { jugador_nombre?: string; jugador_apellido?: string }
-      >('planteles_jugadores', 500),
-      loadCollection<Partido>('partidos', 400),
-    ]);
-
-  const torneos: Torneo[] = rawTorneos.map((t) => ({
-    ...t,
-    fecha_limite_lista: normalizeTimestampToIso(t.fecha_limite_lista),
-  }));
-
-  const planteles: PlantelJugador[] = rawPlanteles.map((p) => ({
-    id: p.id,
-    inscripcion_equipo_id: p.inscripcion_equipo_id,
-    categoria_id: p.categoria_id,
-    jugador_id: p.jugador_id,
-    nombre_completo:
-      p.nombre_completo ||
-      formatNombreCompleto(p.jugador_nombre ?? '', p.jugador_apellido ?? ''),
-    dorsal: p.dorsal,
-    es_confederado: p.es_confederado,
-    habilitado: p.habilitado,
-  }));
-
   return {
-    torneos,
-    categorias,
-    zonas,
-    equipos,
-    inscripciones,
-    planteles,
-    partidos,
+    torneo,
+    categorias: (raw.categorias as Record<string, Categoria>) ?? {},
+    zonas: (raw.zonas as Record<string, Zona>) ?? {},
+    inscripciones: (raw.inscripciones as Record<string, InscripcionEquipo>) ?? {},
+    partidos: (raw.partidos as Record<string, Partido>) ?? {},
+    actualizado_en: timestampToIso(raw.actualizado_en),
   };
 }
 
-export async function fetchAllJugadores(): Promise<Jugador[]> {
-  const path = 'jugadores';
+// -----------------------------------------------------------------------------
+// Optimized Public Readers (Precomputed Map-Indexed Docs + 5-min sessionStorage)
+// Public portal startup: 3 reads (_index + _equipos + active {torneoId}).
+// -----------------------------------------------------------------------------
+export async function fetchPublicIndex(forceRefresh = false): Promise<PublicIndexDoc | null> {
+  if (!forceRefresh) {
+    const cached = readPublicCache<PublicIndexDoc>(PUBLIC_CACHE_KEYS.index);
+    if (cached) return cached;
+  }
+  const path = 'public_snapshots/_index';
   try {
-    const snap = await getDocs(query(collection(db, path), limit(500)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() }) as Jugador)
-      .sort((a, b) => a.apellido.localeCompare(b.apellido, 'es'));
+    const snap = await getDoc(doc(db, 'public_snapshots', '_index'));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as {
+      torneos?: Record<string, PublicTorneoSummary>;
+      actualizado_en?: unknown;
+    };
+    const parsed: PublicIndexDoc = {
+      torneos: raw.torneos ?? {},
+      actualizado_en: timestampToIso(raw.actualizado_en),
+    };
+    writePublicCache(PUBLIC_CACHE_KEYS.index, parsed);
+    return parsed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchPublicEquipos(forceRefresh = false): Promise<PublicEquiposDoc | null> {
+  if (!forceRefresh) {
+    const cached = readPublicCache<PublicEquiposDoc>(PUBLIC_CACHE_KEYS.equipos);
+    if (cached) return cached;
+  }
+  const path = 'public_snapshots/_equipos';
+  try {
+    const snap = await getDoc(doc(db, 'public_snapshots', '_equipos'));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as {
+      equipos?: Record<string, Equipo>;
+      actualizado_en?: unknown;
+    };
+    const parsed: PublicEquiposDoc = {
+      equipos: raw.equipos ?? {},
+      actualizado_en: timestampToIso(raw.actualizado_en),
+    };
+    writePublicCache(PUBLIC_CACHE_KEYS.equipos, parsed);
+    return parsed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchPublicTorneoDoc(
+  torneoId: string,
+  forceRefresh = false
+): Promise<PublicTorneoDoc | null> {
+  if (!torneoId || isReservedPublicSnapshotId(torneoId)) return null;
+  const cacheKey = PUBLIC_CACHE_KEYS.torneo(torneoId);
+  if (!forceRefresh) {
+    const cached = readPublicCache<PublicTorneoDoc>(cacheKey);
+    if (cached) return cached;
+  }
+  const path = `public_snapshots/${torneoId}`;
+  try {
+    const snap = await getDoc(doc(db, 'public_snapshots', torneoId));
+    if (!snap.exists()) return null;
+    const parsed = deserializeTorneoDoc(snap.data() as Record<string, unknown>);
+    writePublicCache(cacheKey, parsed);
+    return parsed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchPublicStats(
+  categoriaId: string,
+  forceRefresh = false
+): Promise<PublicStatsDoc | null> {
+  if (!categoriaId) return null;
+  const cacheKey = PUBLIC_CACHE_KEYS.stats(categoriaId);
+  if (!forceRefresh) {
+    const cached = readPublicCache<PublicStatsDoc>(cacheKey);
+    if (cached) return cached;
+  }
+  const path = `public_stats/${categoriaId}`;
+  try {
+    const snap = await getDoc(doc(db, 'public_stats', categoriaId));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as {
+      categoria_id: string;
+      partidos?: Record<string, PublicStatLine[]>;
+      actualizado_en?: unknown;
+    };
+    const parsed: PublicStatsDoc = {
+      categoria_id: raw.categoria_id,
+      partidos: raw.partidos ?? {},
+      actualizado_en: timestampToIso(raw.actualizado_en),
+    };
+    writePublicCache(cacheKey, parsed);
+    return parsed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Initial Public Portal fetch: strictly 3 Firestore reads (`_index`, `_equipos`,
+ * and the single default/preferred tournament's snapshot doc), or 0 reads when cached.
+ */
+export async function fetchPublicInitialPortalData(options?: {
+  preferredTorneoId?: string;
+  forceRefresh?: boolean;
+}): Promise<PublicTournamentSnapshot> {
+  const force = options?.forceRefresh ?? false;
+  if (force) {
+    clearPublicCache();
+  }
+
+  const [indexDoc, equiposDoc] = await Promise.all([
+    fetchPublicIndex(force),
+    fetchPublicEquipos(force),
+  ]);
+
+  if (!indexDoc) {
+    return publicDocsToSnapshot({ indexDoc: null, equiposDoc, torneoDocs: [] });
+  }
+
+  const summaries = Object.values(indexDoc.torneos);
+  const preferred =
+    options?.preferredTorneoId && indexDoc.torneos[options.preferredTorneoId]
+      ? indexDoc.torneos[options.preferredTorneoId]
+      : selectDefaultTournament(summaries);
+
+  const torneoDoc = preferred ? await fetchPublicTorneoDoc(preferred.id, force) : null;
+
+  return publicDocsToSnapshot({
+    indexDoc,
+    equiposDoc,
+    torneoDocs: torneoDoc ? [torneoDoc] : [],
+  });
+}
+
+/**
+ * Admin & Delegate snapshot fetch: reads `_index`, `_equipos`, and each
+ * `public_snapshots/{torneoId}` listed in `_index` (`2 + N_torneos` reads).
+ * Never scans base collections or planteles on startup.
+ */
+export async function fetchAllPublicSnapshots(
+  forceRefresh = false
+): Promise<PublicTournamentSnapshot> {
+  const [indexDoc, equiposDoc] = await Promise.all([
+    fetchPublicIndex(forceRefresh),
+    fetchPublicEquipos(forceRefresh),
+  ]);
+
+  if (!indexDoc) {
+    return publicDocsToSnapshot({ indexDoc: null, equiposDoc, torneoDocs: [] });
+  }
+
+  const torneoIds = Object.keys(indexDoc.torneos);
+  const docs = await Promise.all(
+    torneoIds.map((tid) => fetchPublicTorneoDoc(tid, forceRefresh))
+  );
+
+  return publicDocsToSnapshot({
+    indexDoc,
+    equiposDoc,
+    torneoDocs: docs.filter((d): d is PublicTorneoDoc => d !== null),
+  });
+}
+
+// -----------------------------------------------------------------------------
+// On-Demand Targeted Roster & Jugadores Readers
+// -----------------------------------------------------------------------------
+export async function fetchPlantelesByInscripcion(
+  inscripcionId: string
+): Promise<PlantelJugador[]> {
+  const path = 'planteles_jugadores';
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, path),
+        where('inscripcion_equipo_id', '==', inscripcionId),
+        limit(100)
+      )
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugador);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function checkSinglePlantelConflict(
+  categoriaId: string,
+  jugadorId: string
+): Promise<PlantelJugador | null> {
+  const plantelId = makePlantelId(categoriaId, jugadorId);
+  const path = `planteles_jugadores/${plantelId}`;
+  try {
+    const snap = await getDoc(doc(db, 'planteles_jugadores', plantelId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...snap.data() } as PlantelJugador;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
@@ -189,9 +375,8 @@ export async function findJugadorByDni(rawDni: string): Promise<Jugador | null> 
 }
 
 /**
- * Team-scoped private roster fetch for active delegates (and Admin).
- * Always includes `where('equipo_id', '==', equipoId)` so Firestore Rules enforce
- * team isolation on `list` queries without ever opening `jugadores`.
+ * Team-scoped private roster fetch for active delegates and Admin.
+ * Always filters by `equipo_id` so Firestore Rules enforce team isolation on `list`.
  */
 export async function fetchPlantelesPrivadoForEquipo(
   equipoId: string
@@ -200,6 +385,27 @@ export async function fetchPlantelesPrivadoForEquipo(
   try {
     const snap = await getDocs(
       query(collection(db, path), where('equipo_id', '==', equipoId), limit(300))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugadorPrivado);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Admin-only targeted private roster fetch for a single team inscription (Match Sheet / Roster tab).
+ */
+export async function fetchPlantelesPrivadoByInscripcion(
+  inscripcionId: string
+): Promise<PlantelJugadorPrivado[]> {
+  const path = 'planteles_privado';
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, path),
+        where('inscripcion_equipo_id', '==', inscripcionId),
+        limit(100)
+      )
     );
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugadorPrivado);
   } catch (error) {
@@ -450,7 +656,7 @@ export async function deleteInvitacionDelegado(
 }
 
 // -----------------------------------------------------------------------------
-// CRUD: Torneos, Categorías, Zonas
+// Atomic Admin CRUD: Torneos, Categorías, Zonas (Base + public_snapshots batch)
 // -----------------------------------------------------------------------------
 export async function saveTorneo(
   input: Omit<Torneo, 'id'> & { id?: string },
@@ -480,12 +686,17 @@ export async function saveTorneo(
   }
 
   const id = input.id || generateId('torneo');
+  if (isReservedPublicSnapshotId(id)) {
+    throw new Error('Identificador de torneo reservado por el sistema.');
+  }
+
+  const fechaLimiteTs = toFirestoreTimestampOrNull(input.fecha_limite_lista);
   const payload = {
     nombre: cleanNombre,
     slug: cleanSlug,
     fecha_inicio: input.fecha_inicio,
     fecha_fin: input.fecha_fin,
-    fecha_limite_lista: toFirestoreTimestampOrNull(input.fecha_limite_lista),
+    fecha_limite_lista: fechaLimiteTs,
     estado: input.estado,
     pts_victoria: Math.max(0, Math.min(10, Math.trunc(input.pts_victoria))),
     pts_derrota: Math.max(0, Math.min(10, Math.trunc(input.pts_derrota))),
@@ -493,13 +704,52 @@ export async function saveTorneo(
     logo_url: input.logo_url?.trim() ? input.logo_url.trim().slice(0, 500) : null,
   };
 
+  const summary: PublicTorneoSummary = toPublicTorneoSummary({
+    id,
+    ...payload,
+    fecha_limite_lista: input.fecha_limite_lista,
+  });
+
   const path = `torneos/${id}`;
   try {
+    const batch = writeBatch(db);
+    const torneoRef = doc(db, 'torneos', id);
+    const snapRef = doc(db, 'public_snapshots', id);
+    const indexRef = doc(db, 'public_snapshots', '_index');
+
     if (input.id) {
-      await updateDoc(doc(db, 'torneos', id), payload);
+      batch.update(torneoRef, payload);
+      batch.update(
+        snapRef,
+        'torneo',
+        { id, ...payload },
+        'actualizado_en',
+        serverTimestamp()
+      );
     } else {
-      await setDoc(doc(db, 'torneos', id), payload);
+      batch.set(torneoRef, payload);
+      batch.set(snapRef, {
+        torneo: { id, ...payload },
+        categorias: {},
+        zonas: {},
+        inscripciones: {},
+        partidos: {},
+        actualizado_en: serverTimestamp(),
+      });
     }
+
+    batch.set(
+      indexRef,
+      {
+        torneos: { [id]: summary },
+        actualizado_en: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.index);
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(id));
     return id;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -509,7 +759,19 @@ export async function saveTorneo(
 export async function deleteTorneo(torneoId: string): Promise<void> {
   const path = `torneos/${torneoId}`;
   try {
-    await deleteDoc(doc(db, 'torneos', torneoId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'torneos', torneoId));
+    batch.delete(doc(db, 'public_snapshots', torneoId));
+    batch.update(
+      doc(db, 'public_snapshots', '_index'),
+      new FieldPath('torneos', torneoId),
+      deleteField(),
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.index);
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -524,36 +786,71 @@ export async function saveCategoria(
   }
   const id = input.id || generateId('cat');
   const path = `categorias/${id}`;
+  const fullCat: Categoria = {
+    id,
+    torneo_id: input.torneo_id,
+    nombre,
+    formato: input.formato,
+  };
+
   try {
+    const batch = writeBatch(db);
     if (input.id) {
-      await updateDoc(doc(db, 'categorias', id), {
+      batch.update(doc(db, 'categorias', id), {
         nombre,
         formato: input.formato,
       });
     } else {
-      await setDoc(doc(db, 'categorias', id), {
+      batch.set(doc(db, 'categorias', id), {
         torneo_id: input.torneo_id,
         nombre,
         formato: input.formato,
       });
+      batch.set(doc(db, 'public_stats', id), {
+        categoria_id: id,
+        partidos: {},
+        actualizado_en: serverTimestamp(),
+      });
     }
+    batch.update(
+      doc(db, 'public_snapshots', input.torneo_id),
+      new FieldPath('categorias', id),
+      fullCat,
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(input.torneo_id));
     return id;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }
 
-export async function deleteCategoria(categoriaId: string): Promise<void> {
+export async function deleteCategoria(categoriaId: string, torneoId: string): Promise<void> {
   const path = `categorias/${categoriaId}`;
   try {
-    await deleteDoc(doc(db, 'categorias', categoriaId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'categorias', categoriaId));
+    batch.delete(doc(db, 'public_stats', categoriaId));
+    batch.update(
+      doc(db, 'public_snapshots', torneoId),
+      new FieldPath('categorias', categoriaId),
+      deleteField(),
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(categoriaId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 export async function saveZona(
-  input: Omit<Zona, 'id'> & { id?: string }
+  input: Omit<Zona, 'id'> & { id?: string },
+  torneoId: string
 ): Promise<string> {
   const nombre = input.nombre.trim().slice(0, 60);
   if (nombre.length < 1) {
@@ -561,32 +858,58 @@ export async function saveZona(
   }
   const id = input.id || generateId('zona');
   const path = `zonas/${id}`;
+  const fullZona: Zona = {
+    id,
+    categoria_id: input.categoria_id,
+    nombre,
+  };
+
   try {
+    const batch = writeBatch(db);
     if (input.id) {
-      await updateDoc(doc(db, 'zonas', id), { nombre });
+      batch.update(doc(db, 'zonas', id), { nombre });
     } else {
-      await setDoc(doc(db, 'zonas', id), {
+      batch.set(doc(db, 'zonas', id), {
         categoria_id: input.categoria_id,
         nombre,
       });
     }
+    batch.update(
+      doc(db, 'public_snapshots', torneoId),
+      new FieldPath('zonas', id),
+      fullZona,
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
     return id;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }
 
-export async function deleteZona(zonaId: string): Promise<void> {
+export async function deleteZona(zonaId: string, torneoId: string): Promise<void> {
   const path = `zonas/${zonaId}`;
   try {
-    await deleteDoc(doc(db, 'zonas', zonaId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'zonas', zonaId));
+    batch.update(
+      doc(db, 'public_snapshots', torneoId),
+      new FieldPath('zonas', zonaId),
+      deleteField(),
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 // -----------------------------------------------------------------------------
-// CRUD: Equipos, Inscripciones, Jugadores y Planteles (Transactional Uniqueness)
+// Atomic Admin CRUD: Equipos, Inscripciones, Jugadores y Planteles
 // -----------------------------------------------------------------------------
 export async function saveEquipo(
   input: Omit<Equipo, 'id'> & { id?: string }
@@ -617,11 +940,22 @@ export async function saveEquipo(
   };
   const path = `equipos/${id}`;
   try {
+    const batch = writeBatch(db);
     if (input.id) {
-      await updateDoc(doc(db, 'equipos', id), payload);
+      batch.update(doc(db, 'equipos', id), payload);
     } else {
-      await setDoc(doc(db, 'equipos', id), payload);
+      batch.set(doc(db, 'equipos', id), payload);
     }
+    batch.set(
+      doc(db, 'public_snapshots', '_equipos'),
+      {
+        equipos: { [id]: { id, ...payload } },
+        actualizado_en: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.equipos);
     return id;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -631,31 +965,63 @@ export async function saveEquipo(
 export async function deleteEquipo(equipoId: string): Promise<void> {
   const path = `equipos/${equipoId}`;
   try {
-    await deleteDoc(doc(db, 'equipos', equipoId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'equipos', equipoId));
+    batch.update(
+      doc(db, 'public_snapshots', '_equipos'),
+      new FieldPath('equipos', equipoId),
+      deleteField(),
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.equipos);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function saveInscripcionEquipo(input: {
-  categoria_id: string;
-  zona_id: string | null;
-  equipo_id: string;
-  estado: InscripcionEquipo['estado'];
-  monto_inscripcion_pactado?: number;
-  isUpdate?: boolean;
-}): Promise<string> {
+export async function saveInscripcionEquipo(
+  input: {
+    categoria_id: string;
+    zona_id: string | null;
+    equipo_id: string;
+    estado: InscripcionEquipo['estado'];
+    monto_inscripcion_pactado?: number;
+    isUpdate?: boolean;
+  },
+  torneoId: string
+): Promise<string> {
   const id = makeInscripcionId(input.categoria_id, input.equipo_id);
   const path = `inscripciones_equipos/${id}`;
   const ref = doc(db, 'inscripciones_equipos', id);
+  const snapRef = doc(db, 'public_snapshots', torneoId);
+
+  const fullIns: InscripcionEquipo = {
+    id,
+    categoria_id: input.categoria_id,
+    zona_id: input.zona_id || null,
+    equipo_id: input.equipo_id,
+    estado: input.estado,
+    monto_inscripcion_pactado: input.monto_inscripcion_pactado ?? 0,
+  };
 
   try {
     if (input.isUpdate) {
-      await updateDoc(ref, {
-        zona_id: input.zona_id || null,
-        estado: input.estado,
-        monto_inscripcion_pactado: input.monto_inscripcion_pactado ?? 0,
+      const batch = writeBatch(db);
+      batch.update(ref, {
+        zona_id: fullIns.zona_id,
+        estado: fullIns.estado,
+        monto_inscripcion_pactado: fullIns.monto_inscripcion_pactado,
       });
+      batch.update(
+        snapRef,
+        new FieldPath('inscripciones', id),
+        fullIns,
+        'actualizado_en',
+        serverTimestamp()
+      );
+      await batch.commit();
     } else {
       await runTransaction(db, async (tx) => {
         const existingSnap = await tx.get(ref);
@@ -663,14 +1029,22 @@ export async function saveInscripcionEquipo(input: {
           throw new Error('Este equipo ya se encuentra inscripto en la categoría seleccionada.');
         }
         tx.set(ref, {
-          categoria_id: input.categoria_id,
-          zona_id: input.zona_id || null,
-          equipo_id: input.equipo_id,
-          estado: input.estado,
-          monto_inscripcion_pactado: input.monto_inscripcion_pactado ?? 0,
+          categoria_id: fullIns.categoria_id,
+          zona_id: fullIns.zona_id,
+          equipo_id: fullIns.equipo_id,
+          estado: fullIns.estado,
+          monto_inscripcion_pactado: fullIns.monto_inscripcion_pactado,
         });
+        tx.update(
+          snapRef,
+          new FieldPath('inscripciones', id),
+          fullIns,
+          'actualizado_en',
+          serverTimestamp()
+        );
       });
     }
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
     return id;
   } catch (error) {
     if (error instanceof Error && error.message.includes('ya se encuentra inscripto')) {
@@ -680,10 +1054,23 @@ export async function saveInscripcionEquipo(input: {
   }
 }
 
-export async function deleteInscripcionEquipo(inscripcionId: string): Promise<void> {
+export async function deleteInscripcionEquipo(
+  inscripcionId: string,
+  torneoId: string
+): Promise<void> {
   const path = `inscripciones_equipos/${inscripcionId}`;
   try {
-    await deleteDoc(doc(db, 'inscripciones_equipos', inscripcionId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'inscripciones_equipos', inscripcionId));
+    batch.update(
+      doc(db, 'public_snapshots', torneoId),
+      new FieldPath('inscripciones', inscripcionId),
+      deleteField(),
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -906,13 +1293,7 @@ export async function addOrUpdatePlantelJugador(params: {
 
 /**
  * Delegate-safe roster mutation.
- * NEVER reads `jugadores` (which is strictly Admin-only in Firestore Rules).
- * - On create: attempts Transaction 1 creating `jugadores/{id}` + `planteles_jugadores` +
- *   `planteles_privado`. If `jugadores/{id}` already exists globally (another category/tournament),
- *   Firestore rejects the implicit update on `jugadores`, and Transaction 2 atomically writes
- *   ONLY `planteles_jugadores` + `planteles_privado` (validated by `exists(jugadores/{id})`).
- * - On edit: updates ONLY `planteles_jugadores` (`nombre_completo`, `dorsal`, `es_confederado`)
- *   and `planteles_privado` (`nombre`, `apellido`, `fecha_nacimiento`, `telefono`).
+ * NEVER reads `jugadores` (strictly Admin-only in Firestore Rules).
  */
 export async function delegateAddOrUpdatePlantelJugador(params: {
   categoria_id: string;
@@ -1009,7 +1390,10 @@ export async function delegateAddOrUpdatePlantelJugador(params: {
           'No se pudo guardar: el plazo de lista de buena fe ya venció o tu delegación no está habilitada para este equipo.'
         );
       }
-      if (error instanceof Error && (error.message.includes('No se encontró') || error.message.includes('otro equipo'))) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('No se encontró') || error.message.includes('otro equipo'))
+      ) {
         throw error;
       }
       handleFirestoreError(error, OperationType.UPDATE, `planteles_jugadores/${plantelId}`);
@@ -1077,8 +1461,6 @@ export async function delegateAddOrUpdatePlantelJugador(params: {
       throw error;
     }
 
-    // If `jugadores/{jugadorId}` already existed in the global registry (from another
-    // category/tournament), delegates cannot update it; retry reusing it without reading PII.
     if (isPermissionDeniedError(error)) {
       try {
         await runCreateTx(false);
@@ -1128,10 +1510,11 @@ export async function removePlantelJugador(
 }
 
 // -----------------------------------------------------------------------------
-// CRUD: Partidos (Fixture y Carga de Resultados)
+// Atomic Admin CRUD: Partidos (Base + public_snapshots/{torneoId})
 // -----------------------------------------------------------------------------
 export async function savePartido(
-  input: Omit<Partido, 'id'> & { id?: string }
+  input: Omit<Partido, 'id'> & { id?: string },
+  torneoId: string
 ): Promise<string> {
   if (input.local_id === input.visitante_id) {
     throw new Error('El equipo local y el visitante deben ser distintos.');
@@ -1196,6 +1579,9 @@ export async function savePartido(
     tiempos_muertos_visitante: input.tiempos_muertos_visitante ?? 0,
   };
 
+  const snapMatch: Partido = { id: targetId, ...payload };
+  const torneoSnapRef = doc(db, 'public_snapshots', torneoId);
+
   const slotConflictMessage = playoffFase
     ? PLAYOFF_FASE_CONFIG[playoffFase].maxSlots === 1
       ? `Ya existe un partido cargado para ${PLAYOFF_FASE_CONFIG[playoffFase].label} en esta categoría.`
@@ -1213,14 +1599,31 @@ export async function savePartido(
             throw new Error(slotConflictMessage);
           }
           tx.set(targetRef, payload);
+          tx.update(
+            torneoSnapRef,
+            new FieldPath('partidos', targetId),
+            snapMatch,
+            'actualizado_en',
+            serverTimestamp()
+          );
         });
       } else {
-        await setDoc(doc(db, 'partidos', targetId), payload);
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'partidos', targetId), payload);
+        batch.update(
+          torneoSnapRef,
+          new FieldPath('partidos', targetId),
+          snapMatch,
+          'actualizado_en',
+          serverTimestamp()
+        );
+        await batch.commit();
       }
+      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
       return targetId;
     }
 
-    // Editing an existing match: if playoff phase or orden_llave changed, move atomically
+    // Moving a playoff match to a different phase/orden_llave slot atomically
     if (playoffFase && input.id !== targetId) {
       const oldRef = doc(db, 'partidos', input.id);
       const targetRef = doc(db, 'partidos', targetId);
@@ -1231,7 +1634,17 @@ export async function savePartido(
         }
         tx.set(targetRef, payload);
         tx.delete(oldRef);
+        tx.update(
+          torneoSnapRef,
+          new FieldPath('partidos', targetId),
+          snapMatch,
+          new FieldPath('partidos', input.id!),
+          deleteField(),
+          'actualizado_en',
+          serverTimestamp()
+        );
       });
+      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
       return targetId;
     }
 
@@ -1245,7 +1658,18 @@ export async function savePartido(
     void _immutableCat;
     void _immutableFase;
     void _immutableOrden;
-    await updateDoc(doc(db, 'partidos', targetId), updatable);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'partidos', targetId), updatable);
+    batch.update(
+      torneoSnapRef,
+      new FieldPath('partidos', targetId),
+      snapMatch,
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
     return targetId;
   } catch (error) {
     if (error instanceof Error && error.message.includes('Ya existe un partido cargado')) {
@@ -1255,7 +1679,11 @@ export async function savePartido(
   }
 }
 
-export async function deletePartido(partidoId: string): Promise<void> {
+export async function deletePartido(
+  partidoId: string,
+  categoriaId: string,
+  torneoId: string
+): Promise<void> {
   const path = `partidos/${partidoId}`;
   try {
     const statsSnap = await getDocs(
@@ -1264,30 +1692,33 @@ export async function deletePartido(partidoId: string): Promise<void> {
     const batch = writeBatch(db);
     statsSnap.docs.forEach((d) => batch.delete(d.ref));
     batch.delete(doc(db, 'partidos', partidoId));
+    batch.update(
+      doc(db, 'public_snapshots', torneoId),
+      new FieldPath('partidos', partidoId),
+      deleteField(),
+      'actualizado_en',
+      serverTimestamp()
+    );
+    if (!statsSnap.empty) {
+      batch.update(
+        doc(db, 'public_stats', categoriaId),
+        new FieldPath('partidos', partidoId),
+        deleteField(),
+        'actualizado_en',
+        serverTimestamp()
+      );
+    }
     await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(categoriaId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 // -----------------------------------------------------------------------------
-// Lazy CRUD: Estadísticas de Partido (Goleadores)
-// NEVER fetched during initial public portal snapshot load.
+// Atomic Admin CRUD: Estadísticas de Partido (Base + public_stats/{categoriaId})
 // -----------------------------------------------------------------------------
-export async function fetchEstadisticasByCategoria(
-  categoriaId: string
-): Promise<EstadisticaPartido[]> {
-  const path = 'estadisticas_partido';
-  try {
-    const snap = await getDocs(
-      query(collection(db, path), where('categoria_id', '==', categoriaId), limit(1000))
-    );
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as EstadisticaPartido);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
 export async function fetchEstadisticasByPartido(
   partidoId: string
 ): Promise<EstadisticaPartido[]> {
@@ -1305,7 +1736,7 @@ export async function fetchEstadisticasByPartido(
 export async function saveEstadisticasPartido(params: {
   partidoId: string;
   categoriaId: string;
-  entries: Array<{ jugador_id: string; equipo_id: string; puntos: number }>;
+  entries: PublicStatLine[];
   existingStats: EstadisticaPartido[];
 }): Promise<void> {
   const path = `estadisticas_partido/${params.partidoId}`;
@@ -1350,14 +1781,45 @@ export async function saveEstadisticasPartido(params: {
 
   if (mutations === 0) return;
 
+  const publicStatsRef = doc(db, 'public_stats', params.categoriaId);
+  if (params.entries.length > 0) {
+    const cleanLines: PublicStatLine[] = params.entries.map((e) => ({
+      jugador_id: e.jugador_id,
+      nombre_completo: e.nombre_completo,
+      dorsal: e.dorsal,
+      equipo_id: e.equipo_id,
+      puntos: e.puntos,
+    }));
+    batch.set(
+      publicStatsRef,
+      {
+        categoria_id: params.categoriaId,
+        partidos: { [params.partidoId]: cleanLines },
+        actualizado_en: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } else {
+    batch.update(
+      publicStatsRef,
+      new FieldPath('partidos', params.partidoId),
+      deleteField(),
+      'actualizado_en',
+      serverTimestamp()
+    );
+  }
+
   try {
     await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(params.categoriaId));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function clearEstadisticasForPartido(
+  partidoId: string,
+  categoriaId: string,
   existingStats: EstadisticaPartido[]
 ): Promise<void> {
   if (existingStats.length === 0) return;
@@ -1365,179 +1827,175 @@ export async function clearEstadisticasForPartido(
   for (const s of existingStats) {
     batch.delete(doc(db, 'estadisticas_partido', s.id));
   }
+  batch.update(
+    doc(db, 'public_stats', categoriaId),
+    new FieldPath('partidos', partidoId),
+    deleteField(),
+    'actualizado_en',
+    serverTimestamp()
+  );
   try {
     await batch.commit();
+    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(categoriaId));
   } catch (error) {
+    if (isNotFoundError(error)) {
+      // Fallback if public_stats doc was not yet created
+      const baseBatch = writeBatch(db);
+      for (const s of existingStats) {
+        baseBatch.delete(doc(db, 'estadisticas_partido', s.id));
+      }
+      await baseBatch.commit();
+      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(categoriaId));
+      return;
+    }
     handleFirestoreError(error, OperationType.DELETE, 'estadisticas_partido');
   }
 }
 
 // -----------------------------------------------------------------------------
-// Automatic Privacy & Schema Migration (Admin-only)
-// 1. Upgrades legacy raw-DNI or SHA-256 IDs to PBKDF2-HMAC-SHA256 `jug_<20-hex>`.
-// 2. Backfills team-scoped `planteles_privado` docs for delegates.
-// 3. Converts string `torneos.fecha_limite_lista` to Firestore Timestamp.
+// Batch Commit Helper (<= 450 ops per batch, safely below Firestore's 500 cap)
 // -----------------------------------------------------------------------------
-export async function migrateLegacyDniRecords(): Promise<number> {
-  try {
-    const [torneosSnap, inscripcionesSnap, jugadoresSnap, plantelesSnap, privadosSnap] =
-      await Promise.all([
-        getDocs(query(collection(db, 'torneos'), limit(100))),
-        getDocs(query(collection(db, 'inscripciones_equipos'), limit(300))),
-        getDocs(query(collection(db, 'jugadores'), limit(500))),
-        getDocs(query(collection(db, 'planteles_jugadores'), limit(500))),
-        getDocs(query(collection(db, 'planteles_privado'), limit(500))),
-      ]);
-
-    const equipoIdByInscripcion = new Map<string, string>();
-    for (const d of inscripcionesSnap.docs) {
-      const ins = d.data() as Partial<InscripcionEquipo>;
-      if (ins.equipo_id) {
-        equipoIdByInscripcion.set(d.id, ins.equipo_id);
-      }
-    }
-
+async function commitOperationsInBatches(
+  operations: Array<(batch: ReturnType<typeof writeBatch>) => void>,
+  onBatchCommitted?: (completed: number, total: number) => void
+): Promise<void> {
+  const total = operations.length;
+  for (let i = 0; i < total; i += MAX_BATCH_OPS) {
+    const chunk = operations.slice(i, i + MAX_BATCH_OPS);
     const batch = writeBatch(db);
-    let mutations = 0;
-
-    // 1. Migrate string `fecha_limite_lista` -> Timestamp
-    for (const d of torneosSnap.docs) {
-      const data = d.data() as Record<string, unknown>;
-      if (typeof data.fecha_limite_lista === 'string') {
-        const parsed = new Date(data.fecha_limite_lista);
-        batch.update(d.ref, {
-          fecha_limite_lista: Number.isNaN(parsed.getTime()) ? null : Timestamp.fromDate(parsed),
-        });
-        mutations += 1;
-      }
+    for (const op of chunk) {
+      op(batch);
     }
-
-    // 2. Migrate jugadores IDs to PBKDF2-HMAC-SHA256
-    const oldToNewJugadorId = new Map<string, string>();
-    const jugadorDataByNewId = new Map<string, Omit<Jugador, 'id'>>();
-    const existingJugadorIds = new Set(jugadoresSnap.docs.map((d) => d.id));
-
-    for (const d of jugadoresSnap.docs) {
-      const data = d.data() as Omit<Jugador, 'id'>;
-      const cleanDni = normalizeDni(data.dni || d.id);
-      if (!isValidDni(cleanDni)) continue;
-      const expectedId = await deriveJugadorIdFromDni(cleanDni);
-      const normalizedJugador: Omit<Jugador, 'id'> = {
-        dni: cleanDni,
-        nombre: data.nombre,
-        apellido: data.apellido,
-        fecha_nacimiento: data.fecha_nacimiento,
-        telefono: data.telefono ?? null,
-      };
-      jugadorDataByNewId.set(expectedId, normalizedJugador);
-      oldToNewJugadorId.set(d.id, expectedId);
-
-      if (d.id !== expectedId) {
-        if (!existingJugadorIds.has(expectedId)) {
-          batch.set(doc(db, 'jugadores', expectedId), normalizedJugador);
-          existingJugadorIds.add(expectedId);
-        }
-        batch.delete(d.ref);
-        mutations += 1;
-      }
-    }
-
-    // 3. Migrate planteles_jugadores & backfill planteles_privado
-    const existingPrivadoIds = new Set(privadosSnap.docs.map((d) => d.id));
-    const validPrivadoIds = new Set<string>();
-
-    for (const d of plantelesSnap.docs) {
-      const data = d.data() as Partial<PlantelJugador> & {
-        jugador_nombre?: string;
-        jugador_apellido?: string;
-      };
-      if (!data.categoria_id || !data.inscripcion_equipo_id) continue;
-
-      const rawId = String(data.jugador_id ?? '');
-      let newJugadorId = oldToNewJugadorId.get(rawId) ?? null;
-      if (!newJugadorId && isValidDni(normalizeDni(rawId))) {
-        newJugadorId = await deriveJugadorIdFromDni(normalizeDni(rawId));
-      }
-      if (!newJugadorId && isValidJugadorId(rawId)) {
-        newJugadorId = rawId;
-      }
-      if (!newJugadorId) continue;
-
-      const newPlantelId = makePlantelId(data.categoria_id, newJugadorId);
-      const jugInfo = jugadorDataByNewId.get(newJugadorId);
-      const nombreCompleto =
-        data.nombre_completo ||
-        (jugInfo
-          ? formatNombreCompleto(jugInfo.nombre, jugInfo.apellido)
-          : formatNombreCompleto(data.jugador_nombre ?? '', data.jugador_apellido ?? '')) ||
-        'Jugador';
-
-      const needsPlantelRewrite =
-        d.id !== newPlantelId ||
-        data.jugador_id !== newJugadorId ||
-        typeof data.nombre_completo !== 'string';
-
-      if (needsPlantelRewrite) {
-        batch.set(doc(db, 'planteles_jugadores', newPlantelId), {
-          inscripcion_equipo_id: data.inscripcion_equipo_id,
-          categoria_id: data.categoria_id,
-          jugador_id: newJugadorId,
-          nombre_completo: nombreCompleto,
-          dorsal: typeof data.dorsal === 'number' ? data.dorsal : 0,
-          es_confederado: Boolean(data.es_confederado),
-          habilitado: data.habilitado ?? true,
-        });
-        if (d.id !== newPlantelId) {
-          batch.delete(d.ref);
-        }
-        mutations += 1;
-      }
-
-      const equipoId = equipoIdByInscripcion.get(data.inscripcion_equipo_id);
-      if (equipoId && jugInfo) {
-        validPrivadoIds.add(newPlantelId);
-        if (!existingPrivadoIds.has(newPlantelId)) {
-          batch.set(doc(db, 'planteles_privado', newPlantelId), {
-            inscripcion_equipo_id: data.inscripcion_equipo_id,
-            categoria_id: data.categoria_id,
-            equipo_id: equipoId,
-            jugador_id: newJugadorId,
-            dni: jugInfo.dni,
-            nombre: jugInfo.nombre,
-            apellido: jugInfo.apellido,
-            fecha_nacimiento: jugInfo.fecha_nacimiento,
-            telefono: jugInfo.telefono ?? null,
-          });
-          existingPrivadoIds.add(newPlantelId);
-          mutations += 1;
-        }
-      }
-    }
-
-    // Remove orphaned stale planteles_privado IDs left behind after re-hashing
-    for (const d of privadosSnap.docs) {
-      if (validPrivadoIds.size > 0 && !validPrivadoIds.has(d.id)) {
-        const data = d.data() as Partial<PlantelJugadorPrivado>;
-        if (data.jugador_id && oldToNewJugadorId.get(data.jugador_id) !== data.jugador_id) {
-          batch.delete(d.ref);
-          mutations += 1;
-        }
-      }
-    }
-
-    if (mutations === 0) {
-      return 0;
-    }
-
     await batch.commit();
-    return mutations;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'privacy_migration');
+    onBatchCommitted?.(Math.min(i + chunk.length, total), total);
   }
 }
 
 // -----------------------------------------------------------------------------
-// Idempotent Seed Loader (SEED_DATA.md)
+// Rebuild Precomputed Public Documents (Recovery / Seed / Reset)
+// -----------------------------------------------------------------------------
+export async function rebuildPublicSnapshots(): Promise<{
+  torneos: number;
+  equipos: number;
+  statsDocs: number;
+}> {
+  try {
+    const [
+      torneosSnap,
+      categoriasSnap,
+      zonasSnap,
+      equiposSnap,
+      inscripcionesSnap,
+      partidosSnap,
+      statsSnap,
+      plantelesSnap,
+    ] = await Promise.all([
+      getDocs(query(collection(db, 'torneos'), limit(100))),
+      getDocs(query(collection(db, 'categorias'), limit(200))),
+      getDocs(query(collection(db, 'zonas'), limit(400))),
+      getDocs(query(collection(db, 'equipos'), limit(400))),
+      getDocs(query(collection(db, 'inscripciones_equipos'), limit(500))),
+      getDocs(query(collection(db, 'partidos'), limit(1000))),
+      getDocs(query(collection(db, 'estadisticas_partido'), limit(2000))),
+      getDocs(query(collection(db, 'planteles_jugadores'), limit(1000))),
+    ]);
+
+    const torneos: Torneo[] = torneosSnap.docs.map((d) => {
+      const raw = d.data() as Omit<Torneo, 'id' | 'fecha_limite_lista'> & {
+        fecha_limite_lista?: unknown;
+      };
+      return {
+        id: d.id,
+        ...raw,
+        fecha_limite_lista: timestampToIso(raw.fecha_limite_lista),
+      };
+    });
+    const categorias = categoriasSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Categoria);
+    const zonas = zonasSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Zona);
+    const equipos = equiposSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Equipo);
+    const inscripciones = inscripcionesSnap.docs.map(
+      (d) => ({ id: d.id, ...d.data() }) as InscripcionEquipo
+    );
+    const partidos = partidosSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Partido);
+    const estadisticas = statsSnap.docs.map(
+      (d) => ({ id: d.id, ...d.data() }) as EstadisticaPartido
+    );
+    const planteles = plantelesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugador);
+
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    // 1. public_snapshots/_index
+    ops.push((batch) => {
+      batch.set(doc(db, 'public_snapshots', '_index'), {
+        torneos: buildPublicIndexMap(torneos),
+        actualizado_en: serverTimestamp(),
+      });
+    });
+
+    // 2. public_snapshots/_equipos
+    ops.push((batch) => {
+      batch.set(doc(db, 'public_snapshots', '_equipos'), {
+        equipos: buildPublicEquiposMap(equipos),
+        actualizado_en: serverTimestamp(),
+      });
+    });
+
+    // 3. public_snapshots/{torneoId}
+    for (const torneo of torneos) {
+      if (isReservedPublicSnapshotId(torneo.id)) continue;
+      const payload = buildPublicTorneoPayload({
+        torneo,
+        categorias,
+        zonas,
+        inscripciones,
+        partidos,
+      });
+      const firestoreTorneo = {
+        ...payload.torneo,
+        fecha_limite_lista: toFirestoreTimestampOrNull(payload.torneo.fecha_limite_lista),
+      };
+      ops.push((batch) => {
+        batch.set(doc(db, 'public_snapshots', torneo.id), {
+          torneo: firestoreTorneo,
+          categorias: payload.categorias,
+          zonas: payload.zonas,
+          inscripciones: payload.inscripciones,
+          partidos: payload.partidos,
+          actualizado_en: serverTimestamp(),
+        });
+      });
+    }
+
+    // 4. public_stats/{categoriaId}
+    for (const cat of categorias) {
+      const statsPayload = buildPublicStatsPayload({
+        categoriaId: cat.id,
+        estadisticas,
+        planteles,
+      });
+      ops.push((batch) => {
+        batch.set(doc(db, 'public_stats', cat.id), {
+          ...statsPayload,
+          actualizado_en: serverTimestamp(),
+        });
+      });
+    }
+
+    await commitOperationsInBatches(ops);
+    clearPublicCache();
+
+    return {
+      torneos: torneos.length,
+      equipos: equipos.length,
+      statsDocs: categorias.length,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'public_snapshots');
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Idempotent Seed Loader (Current Schema Only + Rebuilds Public Snapshots)
 // -----------------------------------------------------------------------------
 export async function seedDatabaseFromSpec(): Promise<{
   torneos: number;
@@ -1545,52 +2003,54 @@ export async function seedDatabaseFromSpec(): Promise<{
   jugadores: number;
   partidos: number;
 }> {
-  await migrateLegacyDniRecords();
   const seed = buildSeedDataset();
-  const batch = writeBatch(db);
+  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
 
   for (const t of seed.torneos) {
     const { id, fecha_limite_lista, ...rest } = t;
-    batch.set(doc(db, 'torneos', id), {
-      ...rest,
-      fecha_limite_lista: toFirestoreTimestampOrNull(fecha_limite_lista),
+    ops.push((batch) => {
+      batch.set(doc(db, 'torneos', id), {
+        ...rest,
+        fecha_limite_lista: toFirestoreTimestampOrNull(fecha_limite_lista),
+      });
     });
   }
   for (const c of seed.categorias) {
     const { id, ...data } = c;
-    batch.set(doc(db, 'categorias', id), data);
+    ops.push((batch) => batch.set(doc(db, 'categorias', id), data));
   }
   for (const z of seed.zonas) {
     const { id, ...data } = z;
-    batch.set(doc(db, 'zonas', id), data);
+    ops.push((batch) => batch.set(doc(db, 'zonas', id), data));
   }
   for (const e of seed.equipos) {
     const { id, ...data } = e;
-    batch.set(doc(db, 'equipos', id), data);
+    ops.push((batch) => batch.set(doc(db, 'equipos', id), data));
   }
   for (const ins of seed.inscripciones) {
     const { id, ...data } = ins;
-    batch.set(doc(db, 'inscripciones_equipos', id), data);
+    ops.push((batch) => batch.set(doc(db, 'inscripciones_equipos', id), data));
   }
   for (const j of seed.jugadores) {
     const { id, ...data } = j;
-    batch.set(doc(db, 'jugadores', id), data);
+    ops.push((batch) => batch.set(doc(db, 'jugadores', id), data));
   }
   for (const p of seed.planteles) {
     const { id, ...data } = p;
-    batch.set(doc(db, 'planteles_jugadores', id), data);
+    ops.push((batch) => batch.set(doc(db, 'planteles_jugadores', id), data));
   }
   for (const priv of seed.plantelesPrivado) {
     const { id, ...data } = priv;
-    batch.set(doc(db, 'planteles_privado', id), data);
+    ops.push((batch) => batch.set(doc(db, 'planteles_privado', id), data));
   }
   for (const m of seed.partidos) {
     const { id, ...data } = m;
-    batch.set(doc(db, 'partidos', id), data);
+    ops.push((batch) => batch.set(doc(db, 'partidos', id), data));
   }
 
   try {
-    await batch.commit();
+    await commitOperationsInBatches(ops);
+    await rebuildPublicSnapshots();
     return {
       torneos: seed.torneos.length,
       equipos: seed.equipos.length,
@@ -1599,5 +2059,88 @@ export async function seedDatabaseFromSpec(): Promise<{
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'seed_batch');
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Dev-Only Full Reset + Re-Seed (NEVER touches perfiles_usuario, system_config,
+// or invitaciones_delegados)
+// -----------------------------------------------------------------------------
+const RESET_BASE_COLLECTIONS = [
+  'estadisticas_partido',
+  'partidos',
+  'planteles_privado',
+  'planteles_jugadores',
+  'jugadores',
+  'inscripciones_equipos',
+  'zonas',
+  'categorias',
+  'equipos',
+  'torneos',
+] as const;
+
+export async function resetDevDataWithSeed(
+  onProgress?: (message: string) => void
+): Promise<{
+  deletedDocs: number;
+  torneos: number;
+  equipos: number;
+  jugadores: number;
+  partidos: number;
+}> {
+  try {
+    onProgress?.('Relevando documentos actuales para borrado...');
+
+    const refsToDelete: DocumentReference[] = [];
+    const torneoIdsToDelete = new Set<string>();
+    const categoriaIdsToDelete = new Set<string>();
+
+    // Check _index as well so any orphaned public_snapshots/{torneoId} is also removed
+    const currentIndex = await fetchPublicIndex(true);
+    if (currentIndex) {
+      for (const tid of Object.keys(currentIndex.torneos)) {
+        torneoIdsToDelete.add(tid);
+      }
+    }
+
+    for (const colName of RESET_BASE_COLLECTIONS) {
+      const snap = await getDocs(collection(db, colName));
+      for (const d of snap.docs) {
+        refsToDelete.push(d.ref);
+        if (colName === 'torneos') torneoIdsToDelete.add(d.id);
+        if (colName === 'categorias') categoriaIdsToDelete.add(d.id);
+      }
+    }
+
+    // Queue public_snapshots & public_stats deletions by known IDs (since list is blocked in rules)
+    refsToDelete.push(doc(db, 'public_snapshots', '_index'));
+    refsToDelete.push(doc(db, 'public_snapshots', '_equipos'));
+    for (const tid of torneoIdsToDelete) {
+      refsToDelete.push(doc(db, 'public_snapshots', tid));
+    }
+    for (const cid of categoriaIdsToDelete) {
+      refsToDelete.push(doc(db, 'public_stats', cid));
+    }
+
+    onProgress?.(`Borrando ${refsToDelete.length} documentos en lotes de hasta ${MAX_BATCH_OPS}...`);
+
+    const deleteOps = refsToDelete.map(
+      (ref) => (batch: ReturnType<typeof writeBatch>) => batch.delete(ref)
+    );
+    await commitOperationsInBatches(deleteOps, (done, total) => {
+      onProgress?.(`Borrando datos (${done}/${total})...`);
+    });
+
+    onProgress?.('Cargando datos de prueba y regenerando documentos públicos...');
+    const seeded = await seedDatabaseFromSpec();
+    clearPublicCache();
+
+    onProgress?.('Reinicio completado.');
+    return {
+      deletedDocs: refsToDelete.length,
+      ...seeded,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'dev_reset');
   }
 }

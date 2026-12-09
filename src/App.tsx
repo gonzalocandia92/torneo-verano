@@ -7,18 +7,25 @@ import { AdminPanel } from './components/admin/AdminPanel';
 import { DelegatePortal } from './components/delegate/DelegatePortal';
 import type { PublicTournamentSnapshot } from './domain/types';
 import { buildSeedDataset } from './domain/seedData';
-import { fetchPublicSnapshot } from './services/tournamentService';
+import { mergeTorneoDocIntoSnapshot, toPublicTorneoSummary } from './domain/publicSnapshots';
+import {
+  fetchAllPublicSnapshots,
+  fetchPublicInitialPortalData,
+  fetchPublicTorneoDoc,
+} from './services/tournamentService';
 
 type AppRoute = 'public' | 'admin' | 'delegado';
 
 const EMPTY_SNAPSHOT: PublicTournamentSnapshot = {
   torneos: [],
+  torneoIndex: [],
   categorias: [],
   zonas: [],
   equipos: [],
   inscripciones: [],
   planteles: [],
   partidos: [],
+  actualizado_en: null,
 };
 
 function getRouteFromPath(): AppRoute {
@@ -37,30 +44,113 @@ const AppShell: React.FC = () => {
   const { isAdmin, isDelegate, authReady } = useAuth();
   const [route, setRoute] = useState<AppRoute>(() => getRouteFromPath());
   const [liveData, setLiveData] = useState<PublicTournamentSnapshot>(EMPTY_SNAPSHOT);
+  const [loadedAllTorneos, setLoadedAllTorneos] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadingTorneo, setLoadingTorneo] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [previewEnabled, setPreviewEnabled] = useState<boolean>(() => hasPreviewParam());
 
-  const loadPublicData = useCallback(async () => {
-    setLoading(true);
+  // Initial load for Public Portal: exactly 3 Firestore reads (_index, _equipos, active torneo)
+  // or 0 reads when served from 5-minute sessionStorage cache.
+  const loadPublicInitial = useCallback(
+    async (options?: { preferredTorneoId?: string; forceRefresh?: boolean }) => {
+      const isManualRefresh = Boolean(options?.forceRefresh);
+      if (isManualRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const snap = await fetchPublicInitialPortalData(options);
+        setLiveData(snap);
+        setLoadedAllTorneos(
+          (snap.torneoIndex?.length ?? snap.torneos.length) <= snap.torneos.length
+        );
+        if (snap.torneos.length > 0) {
+          setPreviewEnabled(false);
+        }
+        if (isManualRefresh) {
+          setRefreshVersion((v) => v + 1);
+        }
+      } catch (err) {
+        console.error('Error cargando datos públicos:', err);
+        setError(
+          'No pudimos conectar con la base de datos. Verificá tu conexión e intentá nuevamente.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    []
+  );
+
+  // Admin & Delegate load: _index + _equipos + all public_snapshots/{torneoId} (never base collections or planteles)
+  const loadAllSnapshots = useCallback(async (forceRefresh = false) => {
     setError(null);
     try {
-      const snap = await fetchPublicSnapshot();
+      const snap = await fetchAllPublicSnapshots(forceRefresh);
       setLiveData(snap);
+      setLoadedAllTorneos(true);
       if (snap.torneos.length > 0) {
         setPreviewEnabled(false);
       }
+      if (forceRefresh) {
+        setRefreshVersion((v) => v + 1);
+      }
     } catch (err) {
-      console.error('Error cargando datos públicos:', err);
-      setError('No pudimos conectar con la base de datos. Verificá tu conexión e intentá nuevamente.');
+      console.error('Error cargando snapshots:', err);
+      setError(
+        'No pudimos conectar con la base de datos. Verificá tu conexión e intentá nuevamente.'
+      );
     } finally {
       setLoading(false);
     }
   }, []);
 
+  // On-demand single-tournament fetch when user switches tournament in Public Portal (+1 read)
+  const handleSelectPublicTorneo = useCallback(
+    async (torneoId: string) => {
+      if (!torneoId) return;
+      if (liveData.torneos.some((t) => t.id === torneoId)) return;
+
+      setLoadingTorneo(true);
+      try {
+        const doc = await fetchPublicTorneoDoc(torneoId, false);
+        if (doc) {
+          setLiveData((prev) => mergeTorneoDocIntoSnapshot(prev, doc));
+        }
+      } catch (err) {
+        console.error('Error cargando torneo seleccionado:', err);
+      } finally {
+        setLoadingTorneo(false);
+      }
+    },
+    [liveData.torneos]
+  );
+
+  // Initial mount fetch: 3 reads on public route, or full snapshots when opening directly on /admin or /delegado
   useEffect(() => {
-    void loadPublicData();
-  }, [loadPublicData]);
+    const initialRoute = getRouteFromPath();
+    if (initialRoute === 'public') {
+      void loadPublicInitial();
+    } else {
+      void loadAllSnapshots(false);
+    }
+  }, [loadPublicInitial, loadAllSnapshots]);
+
+  // If user navigates from Public Portal into Admin/Delegate and not all tournaments were loaded yet, fetch remaining ones.
+  useEffect(() => {
+    if (!authReady) return;
+    if ((route === 'admin' && isAdmin) || (route === 'delegado' && isDelegate)) {
+      if (!loadedAllTorneos) {
+        void loadAllSnapshots(false);
+      }
+    }
+  }, [authReady, route, isAdmin, isDelegate, loadedAllTorneos, loadAllSnapshots]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -93,12 +183,14 @@ const AppShell: React.FC = () => {
     const seed = buildSeedDataset();
     return {
       torneos: seed.torneos,
+      torneoIndex: seed.torneos.map(toPublicTorneoSummary),
       categorias: seed.categorias,
       zonas: seed.zonas,
       equipos: seed.equipos,
       inscripciones: seed.inscripciones,
       planteles: seed.planteles,
       partidos: seed.partidos,
+      actualizado_en: new Date().toISOString(),
     };
   }, []);
 
@@ -112,7 +204,7 @@ const AppShell: React.FC = () => {
     return (
       <AdminPanel
         data={liveData}
-        onRefreshPublic={loadPublicData}
+        onRefreshPublic={() => loadAllSnapshots(true)}
         onExitToPublic={() => navigateTo('public')}
       />
     );
@@ -122,19 +214,16 @@ const AppShell: React.FC = () => {
     if (!authReady || !isDelegate) {
       return <AdminLoginScreen context="delegado" onBackToPublic={() => navigateTo('public')} />;
     }
-    return (
-      <DelegatePortal
-        data={liveData}
-        onRefreshPublic={loadPublicData}
-        onExitToPublic={() => navigateTo('public')}
-      />
-    );
+    return <DelegatePortal data={liveData} onExitToPublic={() => navigateTo('public')} />;
   }
 
   return (
     <PublicPortal
       data={activePublicData}
       loading={loading}
+      refreshing={refreshing}
+      loadingTorneo={loadingTorneo}
+      refreshVersion={refreshVersion}
       error={error}
       isPreviewMode={isShowingPreview}
       isAdmin={isAdmin}
@@ -143,7 +232,11 @@ const AppShell: React.FC = () => {
       onEnterDelegate={() => navigateTo('delegado')}
       onEnablePreview={() => setPreviewEnabled(true)}
       onExitPreview={() => setPreviewEnabled(false)}
-      onRetry={() => void loadPublicData()}
+      onSelectTorneo={(torneoId) => void handleSelectPublicTorneo(torneoId)}
+      onForceRefresh={(activeTorneoId) =>
+        void loadPublicInitial({ preferredTorneoId: activeTorneoId, forceRefresh: true })
+      }
+      onRetry={() => void loadPublicInitial({ forceRefresh: true })}
     />
   );
 };

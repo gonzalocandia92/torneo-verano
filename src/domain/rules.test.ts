@@ -17,6 +17,13 @@ import {
   makeEstadisticaPartidoId,
 } from './scorers';
 import {
+  buildPublicEquiposMap,
+  buildPublicIndexMap,
+  buildPublicStatsPayload,
+  buildPublicTorneoPayload,
+  publicDocsToSnapshot,
+} from './publicSnapshots';
+import {
   checkRosterDniConflict,
   deriveJugadorIdFromDni,
   formatNombreCompleto,
@@ -642,10 +649,18 @@ test('Playoffs domain: orden_llave bounds, deterministic slot IDs, conflict dete
   assert.equal(semi1Id, `playoff__${catId}__semis__1`);
 
   // Empty bracket when only regular matches exist
-  const emptyBracket = buildPlayoffBracket(seed.partidos);
+  const regularOnly = seed.partidos.filter((p) => p.fase === 'regular');
+  const emptyBracket = buildPlayoffBracket(regularOnly);
   assert.equal(emptyBracket.hasPlayoffs, false);
   assert.equal(emptyBracket.rounds.length, 0);
   assert.equal(emptyBracket.championInscripcionId, null);
+
+  // Seed includes valid Cuartos de Final playoff matches with unique orden_llave
+  const seedBracket = buildPlayoffBracket(seed.partidos);
+  assert.equal(seedBracket.hasPlayoffs, true);
+  assert.equal(seedBracket.rounds[0].fase, 'cuartos');
+  assert.equal(seedBracket.rounds[0].slots[0].partido?.orden_llave, 1);
+  assert.equal(seedBracket.rounds[0].slots[1].partido?.orden_llave, 2);
 
   const semi1: Partido = {
     ...seed.partidos[0],
@@ -703,7 +718,7 @@ test('Playoffs domain: orden_llave bounds, deterministic slot IDs, conflict dete
 
   // Bracket builder creates balanced Semis (2 slots: 1 filled, 2 null placeholder) -> Final (1 slot)
   // and separates 3er Puesto + champion
-  const bracket = buildPlayoffBracket([...seed.partidos, semi1, finalMatch, thirdPlace]);
+  const bracket = buildPlayoffBracket([...regularOnly, semi1, finalMatch, thirdPlace]);
   assert.equal(bracket.hasPlayoffs, true);
   assert.deepEqual(
     bracket.rounds.map((r) => r.fase),
@@ -718,7 +733,7 @@ test('Playoffs domain: orden_llave bounds, deterministic slot IDs, conflict dete
   assert.equal(bracket.championInscripcionId, `${catId}__eq_vsm`);
 });
 
-test('Goleadores leaderboard: aggregates PJ, total points, PPG average, tie-breakers, and ignores non-finalized/other-category stats without PII', () => {
+test('Goleadores leaderboard from public_stats: produces exact same ranking, PJ, PTS, PPG and zero PII', () => {
   const seed = buildSeedDataset();
   const catId = seed.categorias[0].id;
   const regatasPlayers = seed.planteles.filter(
@@ -740,7 +755,6 @@ test('Goleadores leaderboard: aggregates PJ, total points, PPG average, tie-brea
     `partido_f1_reg_hin__${regatasPlayers[0].jugador_id}`
   );
 
-  // Add a 2nd finished match (including a playoff final) + keep a programado match
   const extraFinishedPlayoff: Partido = {
     ...seed.partidos[0],
     id: makePlayoffPartidoId(catId, 'final', 1),
@@ -754,10 +768,10 @@ test('Goleadores leaderboard: aggregates PJ, total points, PPG average, tie-brea
     puntos_visitante: 79,
   };
 
-  const p1 = regatasPlayers[0]; // Lucas Fernández (2 games: 20 + 0 = 20 pts, 2 PJ, 10.0 PPG)
-  const p2 = regatasPlayers[1]; // Martín Gómez (2 games: 15 + 18 = 33 pts, 2 PJ, 16.5 PPG)
-  const p3 = hinduPlayers[0]; // 1 game: 20 pts, 1 PJ, 20.0 PPG -> tied on 20 pts with p1, wins on PPG!
-  const p4 = hinduPlayers[1]; // 1 game: 0 pts -> excluded from scorers leaderboard
+  const p1 = regatasPlayers[0]; // 2 games: 20 + 0 = 20 pts, 2 PJ, 10.0 PPG
+  const p2 = regatasPlayers[1]; // 2 games: 15 + 18 = 33 pts, 2 PJ, 16.5 PPG
+  const p3 = hinduPlayers[0]; // 1 game: 20 pts, 1 PJ, 20.0 PPG -> wins tiebreak over p1 on PPG
+  const p4 = hinduPlayers[1]; // 1 game: 0 pts -> excluded from leaderboard
 
   const estadisticas = [
     {
@@ -774,7 +788,7 @@ test('Goleadores leaderboard: aggregates PJ, total points, PPG average, tie-brea
       categoria_id: catId,
       jugador_id: p1.jugador_id,
       equipo_id: 'eq_regatas',
-      puntos: 0, // played 2nd game, scored 0 -> PJ must be 2, PPG = 10.0
+      puntos: 0,
     },
     {
       id: makeEstadisticaPartidoId('partido_f1_reg_hin', p2.jugador_id),
@@ -828,9 +842,16 @@ test('Goleadores leaderboard: aggregates PJ, total points, PPG average, tie-brea
     },
   ];
 
-  const rows = calculateScorersLeaderboard({
+  // Build precomputed public_stats doc from base estadisticas + planteles
+  const publicStatsPayload = buildPublicStatsPayload({
+    categoriaId: catId,
     estadisticas,
     planteles: seed.planteles,
+  });
+
+  // Compute leaderboard ONLY from public_stats + partidos + equipos + inscripciones (no planteles!)
+  const rows = calculateScorersLeaderboard({
+    partidosStats: publicStatsPayload.partidos,
     equipos: seed.equipos,
     inscripciones: seed.inscripciones,
     partidos: [...seed.partidos, extraFinishedPlayoff],
@@ -838,32 +859,113 @@ test('Goleadores leaderboard: aggregates PJ, total points, PPG average, tie-brea
   });
 
   assert.equal(rows.length, 3);
-  // #1: p2 (33 pts, 2 PJ, 16.5 PPG)
   assert.equal(rows[0].posicion, 1);
   assert.equal(rows[0].jugador_id, p2.jugador_id);
+  assert.equal(rows[0].nombre_completo, p2.nombre_completo);
+  assert.equal(rows[0].dorsal, p2.dorsal);
   assert.equal(rows[0].pj, 2);
   assert.equal(rows[0].puntos, 33);
   assert.equal(rows[0].promedio, 16.5);
 
-  // #2: p3 (20 pts, 1 PJ, 20.0 PPG beats p1 on PPG)
   assert.equal(rows[1].posicion, 2);
   assert.equal(rows[1].jugador_id, p3.jugador_id);
   assert.equal(rows[1].pj, 1);
   assert.equal(rows[1].puntos, 20);
   assert.equal(rows[1].promedio, 20);
 
-  // #3: p1 (20 pts, 2 PJ, 10.0 PPG)
   assert.equal(rows[2].posicion, 3);
   assert.equal(rows[2].jugador_id, p1.jugador_id);
   assert.equal(rows[2].pj, 2);
   assert.equal(rows[2].puntos, 20);
   assert.equal(rows[2].promedio, 10);
 
-  // Verify zero DNI leaks in leaderboard rows
-  const serialized = JSON.stringify(rows);
+  // Verify zero DNI leaks in both public_stats payload and leaderboard rows
+  const serialized = JSON.stringify({ publicStatsPayload, rows });
   for (const j of seed.jugadores) {
-    assert.equal(serialized.includes(j.dni), false, `DNI ${j.dni} leaked into scorers rows!`);
+    assert.equal(serialized.includes(j.dni), false, `DNI ${j.dni} leaked into public_stats!`);
   }
 });
+
+test('Public snapshots round-trip: converts map-indexed docs cleanly, omits planteles/PII, and standings ignore playoffs', () => {
+  const seed = buildSeedDataset();
+  const catId = seed.categorias[0].id;
+  const zonaId = seed.zonas[0].id;
+
+  // Include a finished playoff match in the tournament doc to verify standings still ignore it
+  const finishedPlayoff: Partido = {
+    ...seed.partidos[0],
+    id: makePlayoffPartidoId(catId, 'semis', 1),
+    zona_id: null,
+    fase: 'semis',
+    numero_fecha: 3,
+    orden_llave: 1,
+    local_id: `${catId}__eq_hindu`,
+    visitante_id: `${catId}__eq_regatas`,
+    estado: 'finalizado',
+    puntos_local: 105,
+    puntos_visitante: 55,
+  };
+
+  const indexDoc = {
+    torneos: buildPublicIndexMap(seed.torneos),
+    actualizado_en: '2027-01-15T18:00:00.000Z',
+  };
+  const equiposDoc = {
+    equipos: buildPublicEquiposMap(seed.equipos),
+    actualizado_en: '2027-01-15T18:00:00.000Z',
+  };
+  const torneoDoc = {
+    ...buildPublicTorneoPayload({
+      torneo: seed.torneos[0],
+      categorias: seed.categorias,
+      zonas: seed.zonas,
+      inscripciones: seed.inscripciones,
+      partidos: [...seed.partidos, finishedPlayoff],
+    }),
+    actualizado_en: '2027-01-15T18:05:00.000Z',
+  };
+
+  // Verify public_snapshots/{torneoId} has zero equipos or planteles keys
+  assert.deepEqual(Object.keys(torneoDoc).sort(), [
+    'actualizado_en',
+    'categorias',
+    'inscripciones',
+    'partidos',
+    'torneo',
+    'zonas',
+  ]);
+
+  const snapshot = publicDocsToSnapshot({
+    indexDoc,
+    equiposDoc,
+    torneoDocs: [torneoDoc],
+  });
+
+  assert.equal(snapshot.planteles.length, 0);
+  assert.equal(snapshot.torneos.length, 1);
+  assert.equal(snapshot.equipos.length, seed.equipos.length);
+  assert.equal(snapshot.actualizado_en, '2027-01-15T18:05:00.000Z');
+
+  // Standings computed from reconstructed snapshot MUST match baseline regular-season standings
+  const baseline = calculateStandings({
+    inscripciones: seed.inscripciones,
+    equipos: seed.equipos,
+    partidos: seed.partidos,
+    scoring: seed.torneos[0],
+    categoriaId: catId,
+    zonaId,
+  });
+  const fromSnapshot = calculateStandings({
+    inscripciones: snapshot.inscripciones,
+    equipos: snapshot.equipos,
+    partidos: snapshot.partidos,
+    scoring: snapshot.torneos[0],
+    categoriaId: catId,
+    zonaId,
+  });
+
+  assert.deepEqual(fromSnapshot, baseline);
+});
+
 
 

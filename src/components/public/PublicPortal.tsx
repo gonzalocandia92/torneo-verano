@@ -1,6 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import { CalendarDays, GitBranch, Lock, Medal, ShieldCheck, Trophy, Users, Eye } from 'lucide-react';
-import type { PublicTournamentSnapshot } from '../../domain/types';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CalendarDays,
+  Eye,
+  GitBranch,
+  Lock,
+  Medal,
+  RefreshCw,
+  ShieldCheck,
+  Trophy,
+  Users,
+} from 'lucide-react';
+import type { PlantelJugador, PublicTournamentSnapshot } from '../../domain/types';
 import { selectDefaultTournament } from '../../domain/validation';
 import { TORNEO_ESTADO_LABEL } from '../shared/Badges';
 import { FixtureView } from './FixtureView';
@@ -15,6 +25,9 @@ export type PublicTab = 'fixture' | 'posiciones' | 'playoffs' | 'goleadores' | '
 interface PublicPortalProps {
   data: PublicTournamentSnapshot;
   loading: boolean;
+  refreshing?: boolean;
+  loadingTorneo?: boolean;
+  refreshVersion: number;
   error: string | null;
   isPreviewMode: boolean;
   isAdmin: boolean;
@@ -23,12 +36,37 @@ interface PublicPortalProps {
   onEnterDelegate: () => void;
   onEnablePreview: () => void;
   onExitPreview: () => void;
+  onSelectTorneo: (torneoId: string) => void;
+  onForceRefresh: (activeTorneoId?: string) => void;
   onRetry: () => void;
+}
+
+function formatUpdatedTimestamp(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+  }
+  return d.toLocaleString('es-AR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export const PublicPortal: React.FC<PublicPortalProps> = ({
   data,
   loading,
+  refreshing = false,
+  loadingTorneo = false,
+  refreshVersion,
   error,
   isPreviewMode,
   isAdmin,
@@ -37,12 +75,31 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   onEnterDelegate,
   onEnablePreview,
   onExitPreview,
+  onSelectTorneo,
+  onForceRefresh,
   onRetry,
 }) => {
   const [activeTab, setActiveTab] = useState<PublicTab>('fixture');
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>('');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
   const [selectedTeamInscripcionId, setSelectedTeamInscripcionId] = useState<string | null>(null);
+  const [rosterCache, setRosterCache] = useState<Record<string, PlantelJugador[]>>({});
+
+  // Clear in-memory roster cache whenever the user triggers a manual refresh.
+  useEffect(() => {
+    setRosterCache({});
+  }, [refreshVersion]);
+
+  const handleRosterLoaded = useCallback((inscripcionId: string, rows: PlantelJugador[]) => {
+    setRosterCache((prev) => ({ ...prev, [inscripcionId]: rows }));
+  }, []);
+
+  const torneoOptions = useMemo(() => {
+    if (data.torneoIndex && data.torneoIndex.length > 0) {
+      return data.torneoIndex;
+    }
+    return data.torneos;
+  }, [data.torneoIndex, data.torneos]);
 
   const activeTorneo = useMemo(() => {
     if (selectedTorneoId) {
@@ -51,6 +108,8 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     }
     return selectDefaultTournament(data.torneos);
   }, [data.torneos, selectedTorneoId]);
+
+  const selectorTorneoValue = selectedTorneoId || activeTorneo?.id || '';
 
   const categoriasForTorneo = useMemo(() => {
     if (!activeTorneo) return [];
@@ -75,20 +134,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     return data.inscripciones.filter((i) => i.categoria_id === activeCategoria.id);
   }, [data.inscripciones, activeCategoria]);
 
-  const plantelesForCategoria = useMemo(() => {
-    if (!activeCategoria) return [];
-    return data.planteles.filter((p) => p.categoria_id === activeCategoria.id);
-  }, [data.planteles, activeCategoria]);
-
   const partidosForCategoria = useMemo(() => {
     if (!activeCategoria) return [];
     return data.partidos.filter((p) => p.categoria_id === activeCategoria.id);
   }, [data.partidos, activeCategoria]);
 
+  const previewPlantelesForCategoria = useMemo(() => {
+    if (!isPreviewMode || !activeCategoria) return undefined;
+    return data.planteles.filter((p) => p.categoria_id === activeCategoria.id);
+  }, [isPreviewMode, data.planteles, activeCategoria]);
+
   const handleSelectTorneo = (torneoId: string) => {
     setSelectedTorneoId(torneoId);
     setSelectedCategoriaId('');
     setSelectedTeamInscripcionId(null);
+    onSelectTorneo(torneoId);
   };
 
   const handleSelectCategoria = (categoriaId: string) => {
@@ -100,6 +160,11 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     setActiveTab(tab);
     setSelectedTeamInscripcionId(null);
   };
+
+  const updatedLabel = useMemo(
+    () => formatUpdatedTimestamp(data.actualizado_en),
+    [data.actualizado_en]
+  );
 
   const navItems: Array<{ id: PublicTab; label: string; icon: React.ReactNode }> = [
     { id: 'fixture', label: 'Fixture', icon: <CalendarDays className="w-5 h-5" /> },
@@ -215,8 +280,8 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
       {/* Tournament & Category Selector Bar (scrollable, non-sticky to respect 15% mobile cap) */}
       {activeTorneo && (
         <div className="bg-white border-b border-slate-200">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-3">
-            <div className="grid grid-cols-2 gap-2 sm:gap-3 w-full md:w-auto md:min-w-[480px]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+            <div className="grid grid-cols-2 gap-2 sm:gap-3 w-full lg:w-auto lg:min-w-[480px]">
               <div>
                 <label
                   htmlFor="public-torneo-select"
@@ -226,11 +291,11 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 </label>
                 <select
                   id="public-torneo-select"
-                  value={activeTorneo.id}
+                  value={selectorTorneoValue}
                   onChange={(e) => handleSelectTorneo(e.target.value)}
                   className="w-full min-h-[44px] pl-3 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 truncate focus:outline-none focus:ring-2 focus:ring-orange-600 focus:bg-white"
                 >
-                  {data.torneos.map((t) => (
+                  {torneoOptions.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.nombre} ({TORNEO_ESTADO_LABEL[t.estado]})
                     </option>
@@ -249,7 +314,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   id="public-categoria-select"
                   value={activeCategoria?.id ?? ''}
                   onChange={(e) => handleSelectCategoria(e.target.value)}
-                  disabled={categoriasForTorneo.length === 0}
+                  disabled={categoriasForTorneo.length === 0 || loadingTorneo}
                   className="w-full min-h-[44px] pl-3 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 truncate focus:outline-none focus:ring-2 focus:ring-orange-600 focus:bg-white disabled:opacity-50"
                 >
                   {categoriasForTorneo.length === 0 ? (
@@ -265,20 +330,41 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-              <span className="font-semibold text-slate-700">
-                {TORNEO_ESTADO_LABEL[activeTorneo.estado]}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Puntos {activeTorneo.pts_victoria}-{activeTorneo.pts_derrota}-{activeTorneo.pts_wo}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {inscripcionesForCategoria.filter((i) => i.estado === 'aprobado').length} equipos
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{partidosForCategoria.length} partidos</span>
+            <div className="flex flex-wrap items-center justify-between lg:justify-end gap-x-3 gap-y-2 text-xs text-slate-500 tabular-nums">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-700">
+                  {TORNEO_ESTADO_LABEL[activeTorneo.estado]}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Puntos {activeTorneo.pts_victoria}-{activeTorneo.pts_derrota}-{activeTorneo.pts_wo}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {inscripcionesForCategoria.filter((i) => i.estado === 'aprobado').length} equipos
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{partidosForCategoria.length} partidos</span>
+              </div>
+
+              {!isPreviewMode && (
+                <div className="flex items-center gap-2">
+                  {updatedLabel && (
+                    <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                      Actualizado {updatedLabel}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onForceRefresh(activeTorneo.id)}
+                    disabled={refreshing}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold text-xs transition-colors disabled:opacity-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                    <span>{refreshing ? 'Actualizando...' : 'Actualizar'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -286,7 +372,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-12">
-        {loading ? (
+        {loading || loadingTorneo ? (
           <div className="space-y-4" aria-busy="true" aria-label="Cargando torneo">
             <div className="h-10 w-56 bg-slate-200/80 rounded-xl animate-pulse" />
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -356,8 +442,12 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             inscripciones={inscripcionesForCategoria}
             equipos={data.equipos}
             zonas={zonasForCategoria}
-            planteles={plantelesForCategoria}
             partidos={partidosForCategoria}
+            isPreviewMode={isPreviewMode}
+            previewPlanteles={previewPlantelesForCategoria}
+            cachedRoster={rosterCache[selectedTeamInscripcionId]}
+            onRosterLoaded={handleRosterLoaded}
+            refreshVersion={refreshVersion}
             onBack={() => setSelectedTeamInscripcionId(null)}
             onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
           />
@@ -392,7 +482,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             categoriaId={activeCategoria.id}
             categoriaNombre={activeCategoria.nombre}
             isPreviewMode={isPreviewMode}
-            planteles={plantelesForCategoria}
+            refreshVersion={refreshVersion}
             equipos={data.equipos}
             inscripciones={inscripcionesForCategoria}
             partidos={partidosForCategoria}
@@ -405,7 +495,6 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             zonas={zonasForCategoria}
             inscripciones={inscripcionesForCategoria}
             equipos={data.equipos}
-            planteles={plantelesForCategoria}
             partidos={partidosForCategoria}
             onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
           />

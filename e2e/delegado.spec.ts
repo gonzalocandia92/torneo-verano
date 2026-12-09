@@ -106,9 +106,24 @@ test('delegado: tras la fecha límite pasa a solo lectura', async ({ browser, re
   const auth = { Authorization: 'Bearer owner' };
   const list = await request.get(`${FS}/torneos`, { headers: auth });
   const torneoName = (await list.json()).documents[0].name as string;
+  const torneoId = torneoName.split('/').pop() as string;
   await request.patch(`${torneoName.replace(/^.*\/documents/, FS)}?updateMask.fieldPaths=fecha_limite_lista`, {
     headers: auth,
     data: { fields: { fecha_limite_lista: { timestampValue: '2020-01-01T00:00:00Z' } } },
+  });
+  await request.patch(`${FS}/public_snapshots/${torneoId}?updateMask.fieldPaths=torneo.fecha_limite_lista`, {
+    headers: auth,
+    data: {
+      fields: {
+        torneo: {
+          mapValue: {
+            fields: {
+              fecha_limite_lista: { stringValue: '2020-01-01T00:00:00.000Z' },
+            },
+          },
+        },
+      },
+    },
   });
 
   const page = await openAs(browser, '/delegado', DELEGATE_EMAIL);

@@ -1,22 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import type {
   InscripcionEquipo,
   InscripcionEstado,
-  Jugador,
   PlantelJugador,
+  PlantelJugadorPrivado,
   PublicTournamentSnapshot,
 } from '../../domain/types';
 import {
-  checkRosterDniConflict,
   deriveJugadorIdFromDni,
   isValidDni,
   normalizeDni,
 } from '../../domain/validation';
 import {
   addOrUpdatePlantelJugador,
+  checkSinglePlantelConflict,
   deleteEquipo,
   deleteInscripcionEquipo,
+  fetchPlantelesByInscripcion,
+  fetchPlantelesPrivadoByInscripcion,
   findJugadorByDni,
   removePlantelJugador,
   saveEquipo,
@@ -27,7 +29,6 @@ import { ConfBadge } from '../shared/Badges';
 
 interface AdminEquiposPlantelesSectionProps {
   data: PublicTournamentSnapshot;
-  jugadores: Jugador[];
   onRefresh: () => Promise<void>;
 }
 
@@ -53,7 +54,6 @@ const EMPTY_ROSTER_FORM = {
 
 export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSectionProps> = ({
   data,
-  jugadores,
   onRefresh,
 }) => {
   const [subTab, setSubTab] = useState<'planteles' | 'equipos_globales'>('planteles');
@@ -66,6 +66,11 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
   const [selectedInscripcionId, setSelectedInscripcionId] = useState<string>('');
+
+  // On-demand roster & private mirror cache (keyed by inscripcion_equipo_id)
+  const [rosterCache, setRosterCache] = useState<Record<string, PlantelJugador[]>>({});
+  const [privadoCache, setPrivadoCache] = useState<Record<string, PlantelJugadorPrivado[]>>({});
+  const [loadingRoster, setLoadingRoster] = useState(false);
 
   // Enroll new team form
   const [enrollEquipoId, setEnrollEquipoId] = useState<string>('');
@@ -85,7 +90,6 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const equipoMap = useMemo(() => new Map(data.equipos.map((e) => [e.id, e])), [data.equipos]);
-  const jugadorMap = useMemo(() => new Map(jugadores.map((j) => [j.id, j])), [jugadores]);
 
   const activeTorneoId =
     data.torneos.find((t) => t.id === selectedTorneoId)?.id ?? data.torneos[0]?.id ?? '';
@@ -111,17 +115,45 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   const activeInscripcionId =
     inscripciones.find((i) => i.id === selectedInscripcionId)?.id ?? inscripciones[0]?.id ?? '';
 
-  const plantelesInCategory = useMemo(
-    () => data.planteles.filter((p) => p.categoria_id === activeCategoriaId),
-    [data.planteles, activeCategoriaId]
-  );
+  const loadRosterForInscripcion = useCallback(async (inscripcionId: string) => {
+    if (!inscripcionId) return;
+    setLoadingRoster(true);
+    try {
+      const [publicRows, privateRows] = await Promise.all([
+        fetchPlantelesByInscripcion(inscripcionId),
+        fetchPlantelesPrivadoByInscripcion(inscripcionId),
+      ]);
+      setRosterCache((prev) => ({ ...prev, [inscripcionId]: publicRows }));
+      setPrivadoCache((prev) => ({ ...prev, [inscripcionId]: privateRows }));
+    } catch (err) {
+      console.error('Error al cargar plantel del equipo:', err);
+      setFeedback({
+        type: 'err',
+        text: 'No se pudo cargar el plantel del equipo seleccionado.',
+      });
+    } finally {
+      setLoadingRoster(false);
+    }
+  }, []);
+
+  // Lazily fetch ONLY the currently selected team's roster (0 reads for unselected teams)
+  useEffect(() => {
+    if (subTab !== 'planteles' || !activeInscripcionId) return;
+    if (rosterCache[activeInscripcionId] !== undefined) return;
+    void loadRosterForInscripcion(activeInscripcionId);
+  }, [subTab, activeInscripcionId, rosterCache, loadRosterForInscripcion]);
 
   const activeRoster = useMemo(
     () =>
-      plantelesInCategory
-        .filter((p) => p.inscripcion_equipo_id === activeInscripcionId)
-        .sort((a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es')),
-    [plantelesInCategory, activeInscripcionId]
+      [...(rosterCache[activeInscripcionId] ?? [])].sort(
+        (a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es')
+      ),
+    [rosterCache, activeInscripcionId]
+  );
+
+  const privadoByPlantelId = useMemo(
+    () => new Map((privadoCache[activeInscripcionId] ?? []).map((p) => [p.id, p])),
+    [privadoCache, activeInscripcionId]
   );
 
   const equipoNombreByInscripcion = useMemo(() => {
@@ -190,16 +222,19 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   // Enroll team into category
   const handleEnrollTeam = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCategoriaId || !enrollEquipoId) return;
+    if (!activeCategoriaId || !activeTorneoId || !enrollEquipoId) return;
     setSaving(true);
     setFeedback(null);
     try {
-      const id = await saveInscripcionEquipo({
-        categoria_id: activeCategoriaId,
-        zona_id: enrollZonaId || zonas[0]?.id || null,
-        equipo_id: enrollEquipoId,
-        estado: enrollEstado,
-      });
+      const id = await saveInscripcionEquipo(
+        {
+          categoria_id: activeCategoriaId,
+          zona_id: enrollZonaId || zonas[0]?.id || null,
+          equipo_id: enrollEquipoId,
+          estado: enrollEstado,
+        },
+        activeTorneoId
+      );
       await onRefresh();
       setSelectedInscripcionId(id);
       setEnrollEquipoId('');
@@ -215,17 +250,21 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
     ins: InscripcionEquipo,
     patch: { zona_id?: string | null; estado?: InscripcionEstado }
   ) => {
+    if (!activeTorneoId) return;
     setSaving(true);
     setFeedback(null);
     try {
-      await saveInscripcionEquipo({
-        categoria_id: ins.categoria_id,
-        equipo_id: ins.equipo_id,
-        zona_id: patch.zona_id !== undefined ? patch.zona_id : ins.zona_id,
-        estado: patch.estado ?? ins.estado,
-        monto_inscripcion_pactado: ins.monto_inscripcion_pactado,
-        isUpdate: true,
-      });
+      await saveInscripcionEquipo(
+        {
+          categoria_id: ins.categoria_id,
+          equipo_id: ins.equipo_id,
+          zona_id: patch.zona_id !== undefined ? patch.zona_id : ins.zona_id,
+          estado: patch.estado ?? ins.estado,
+          monto_inscripcion_pactado: ins.monto_inscripcion_pactado,
+          isUpdate: true,
+        },
+        activeTorneoId
+      );
       await onRefresh();
       notify('ok', 'Inscripción actualizada.');
     } catch (err) {
@@ -236,9 +275,10 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   };
 
   const handleDeleteInscripcion = async (id: string) => {
+    if (!activeTorneoId) return;
     setSaving(true);
     try {
-      await deleteInscripcionEquipo(id);
+      await deleteInscripcionEquipo(id, activeTorneoId);
       await onRefresh();
       setConfirmDeleteKey(null);
       notify('ok', 'Inscripción eliminada.');
@@ -249,7 +289,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
     }
   };
 
-  // DNI Search in global jugadores collection
+  // DNI Search using 2 targeted point reads (planteles_jugadores conflict doc + jugadores/{id})
   const handleSearchDni = async () => {
     const cleanDni = normalizeDni(rosterForm.dni);
     if (!isValidDni(cleanDni)) {
@@ -261,13 +301,15 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
     setSearchingDni(true);
     setDniLookupMessage('');
     try {
-      // Check conflict in same category first
-      const conflict = await checkRosterDniConflict(
-        plantelesInCategory,
-        cleanDni,
-        activeInscripcionId
-      );
-      if (conflict) {
+      const jugadorId = await deriveJugadorIdFromDni(cleanDni);
+      const [conflict, found] = await Promise.all([
+        activeCategoriaId
+          ? checkSinglePlantelConflict(activeCategoriaId, jugadorId)
+          : Promise.resolve(null),
+        findJugadorByDni(cleanDni),
+      ]);
+
+      if (conflict && conflict.inscripcion_equipo_id !== activeInscripcionId) {
         const conflictIns = data.inscripciones.find((i) => i.id === conflict.inscripcion_equipo_id);
         const conflictTeam = conflictIns ? equipoMap.get(conflictIns.equipo_id) : undefined;
         setDniLookupStatus('conflict');
@@ -277,8 +319,6 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         return;
       }
 
-      const jugadorId = await deriveJugadorIdFromDni(cleanDni);
-      const found = jugadorMap.get(jugadorId) ?? (await findJugadorByDni(cleanDni));
       if (found) {
         setRosterForm((prev) => ({
           ...prev,
@@ -338,7 +378,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         isEdit: rosterForm.isEdit,
         equipoNombreByInscripcion,
       });
-      await onRefresh();
+      await loadRosterForInscripcion(activeInscripcionId);
       setRosterForm(EMPTY_ROSTER_FORM);
       setDniLookupStatus('idle');
       setDniLookupMessage('');
@@ -354,16 +394,16 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   };
 
   const startEditPlantelJugador = (p: PlantelJugador) => {
-    const globalPlayer = jugadorMap.get(p.jugador_id);
+    const priv = privadoByPlantelId.get(p.id);
     const parts = p.nombre_completo.trim().split(/\s+/);
     const fallbackNombre = parts[0] ?? '';
     const fallbackApellido = parts.slice(1).join(' ');
     setRosterForm({
-      dni: globalPlayer?.dni ?? '',
-      nombre: globalPlayer?.nombre ?? fallbackNombre,
-      apellido: globalPlayer?.apellido ?? fallbackApellido,
-      fecha_nacimiento: globalPlayer?.fecha_nacimiento ?? '1998-01-01',
-      telefono: globalPlayer?.telefono ?? '',
+      dni: priv?.dni ?? '',
+      nombre: priv?.nombre ?? fallbackNombre,
+      apellido: priv?.apellido ?? fallbackApellido,
+      fecha_nacimiento: priv?.fecha_nacimiento ?? '1998-01-01',
+      telefono: priv?.telefono ?? '',
       dorsal: p.dorsal,
       es_confederado: p.es_confederado,
       habilitado: p.habilitado,
@@ -377,7 +417,9 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
     setSaving(true);
     try {
       await removePlantelJugador(plantelId);
-      await onRefresh();
+      if (activeInscripcionId) {
+        await loadRosterForInscripcion(activeInscripcionId);
+      }
       setConfirmDeleteKey(null);
       notify('ok', 'Jugador quitado del plantel (permanece en el padrón global).');
     } catch (err) {
@@ -748,9 +790,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                       const eq = equipoMap.get(ins.equipo_id);
                       const isSelected = ins.id === activeInscripcionId;
                       const delKey = `ins:${ins.id}`;
-                      const rosterCount = plantelesInCategory.filter(
-                        (p) => p.inscripcion_equipo_id === ins.id
-                      ).length;
+                      const cachedRoster = rosterCache[ins.id];
 
                       return (
                         <li
@@ -777,7 +817,10 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                                   {eq?.nombre ?? ins.equipo_id}
                                 </div>
                                 <div className="text-xs text-slate-500 tabular-nums">
-                                  {rosterCount} jugadores · {ins.estado}
+                                  {cachedRoster !== undefined
+                                    ? `${cachedRoster.length} jugadores · `
+                                    : ''}
+                                  {ins.estado}
                                 </div>
                               </div>
                             </button>
@@ -1067,7 +1110,11 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                     </form>
 
                     {/* Current Roster List (Admin sees DNI!) */}
-                    {activeRoster.length === 0 ? (
+                    {loadingRoster ? (
+                      <div className="p-8 text-center text-sm text-slate-500">
+                        Cargando plantel del equipo...
+                      </div>
+                    ) : activeRoster.length === 0 ? (
                       <div className="p-8 text-center text-sm text-slate-500">
                         Este plantel todavía no tiene jugadores cargados.
                       </div>
@@ -1085,7 +1132,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                           <tbody className="divide-y divide-slate-100">
                             {activeRoster.map((p) => {
                               const delKey = `pl:${p.id}`;
-                              const privateDni = jugadorMap.get(p.jugador_id)?.dni ?? '—';
+                              const privateDni = privadoByPlantelId.get(p.id)?.dni ?? '—';
                               return (
                                 <tr key={p.id} className="hover:bg-slate-50/70">
                                   <td className="py-3 pl-5 pr-2 font-mono font-semibold text-slate-800 tabular-nums">

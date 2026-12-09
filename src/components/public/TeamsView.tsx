@@ -4,7 +4,6 @@ import type {
   Equipo,
   InscripcionEquipo,
   Partido,
-  PlantelJugador,
   Torneo,
   Zona,
 } from '../../domain/types';
@@ -17,7 +16,6 @@ interface TeamsViewProps {
   zonas: Zona[];
   inscripciones: InscripcionEquipo[];
   equipos: Equipo[];
-  planteles: PlantelJugador[];
   partidos: Partido[];
   onSelectTeam: (inscripcionId: string) => void;
 }
@@ -28,7 +26,6 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
   zonas,
   inscripciones,
   equipos,
-  planteles,
   partidos,
   onSelectTeam,
 }) => {
@@ -52,22 +49,18 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
       .map((ins) => {
         const equipo = equipoMap.get(ins.equipo_id);
         if (!equipo) return null;
-        const roster = planteles.filter((p) => p.inscripcion_equipo_id === ins.id);
-        const confCount = roster.filter((p) => p.es_confederado).length;
         const standing = standingsMap.get(ins.id);
         const zona = ins.zona_id ? zonaMap.get(ins.zona_id) : undefined;
         return {
           inscripcion: ins,
           equipo,
-          rosterCount: roster.length,
-          confCount,
           standing,
           zonaName: zona?.nombre ?? null,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
       .sort((a, b) => a.equipo.nombre.localeCompare(b.equipo.nombre, 'es'));
-  }, [inscripciones, categoriaId, equipoMap, planteles, standingsMap, zonaMap]);
+  }, [inscripciones, categoriaId, equipoMap, standingsMap, zonaMap]);
 
   return (
     <section className="space-y-5" aria-label="Equipos participantes">
@@ -93,7 +86,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {teams.map(({ inscripcion, equipo, rosterCount, confCount, standing, zonaName }) => (
+          {teams.map(({ inscripcion, equipo, standing, zonaName }) => (
             <button
               key={inscripcion.id}
               type="button"
@@ -131,8 +124,8 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
                 <span>
                   {standing ? `${standing.pg}G-${standing.pp}P · ${standing.pts} pts` : '0G-0P · 0 pts'}
                 </span>
-                <span className="text-slate-500">
-                  {rosterCount} jug. · <strong className="text-amber-700 font-semibold">{confCount} CONF</strong>
+                <span className="text-slate-500 font-medium group-hover:text-orange-600 transition-colors">
+                  Ver plantel
                 </span>
               </div>
             </button>

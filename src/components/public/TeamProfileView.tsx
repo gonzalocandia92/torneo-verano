@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Users } from 'lucide-react';
 import type {
   Equipo,
@@ -9,6 +9,7 @@ import type {
   Zona,
 } from '../../domain/types';
 import { calculateStandings } from '../../domain/standings';
+import { fetchPlantelesByInscripcion } from '../../services/tournamentService';
 import { TeamAvatar } from '../shared/TeamAvatar';
 import { ConfBadge } from '../shared/Badges';
 import { MatchCard } from './MatchCard';
@@ -19,8 +20,12 @@ interface TeamProfileViewProps {
   inscripciones: InscripcionEquipo[];
   equipos: Equipo[];
   zonas: Zona[];
-  planteles: PlantelJugador[];
   partidos: Partido[];
+  isPreviewMode: boolean;
+  previewPlanteles?: PlantelJugador[];
+  cachedRoster?: PlantelJugador[];
+  onRosterLoaded: (inscripcionId: string, rows: PlantelJugador[]) => void;
+  refreshVersion: number;
   onBack: () => void;
   onSelectTeam: (inscripcionId: string) => void;
 }
@@ -31,11 +36,57 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   inscripciones,
   equipos,
   zonas,
-  planteles,
   partidos,
+  isPreviewMode,
+  previewPlanteles,
+  cachedRoster,
+  onRosterLoaded,
+  refreshVersion,
   onBack,
   onSelectTeam,
 }) => {
+  const [loadingRoster, setLoadingRoster] = useState(false);
+  const [rosterError, setRosterError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isPreviewMode) {
+      setLoadingRoster(false);
+      setRosterError(null);
+      return;
+    }
+    if (cachedRoster !== undefined) {
+      setLoadingRoster(false);
+      setRosterError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingRoster(true);
+    setRosterError(null);
+
+    void fetchPlantelesByInscripcion(inscripcionId)
+      .then((rows) => {
+        if (!cancelled) {
+          onRosterLoaded(inscripcionId, rows);
+        }
+      })
+      .catch((err) => {
+        console.error('Error al cargar plantel del equipo:', err);
+        if (!cancelled) {
+          setRosterError('No pudimos cargar la Lista de Buena Fe. Intentá nuevamente.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingRoster(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [inscripcionId, isPreviewMode, cachedRoster, onRosterLoaded, refreshVersion]);
+
   const inscripcionMap = useMemo(
     () => new Map(inscripciones.map((i) => [i.id, i])),
     [inscripciones]
@@ -61,10 +112,13 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   }, [inscripcion, inscripciones, equipos, partidos, torneo, inscripcionId]);
 
   const roster = useMemo(() => {
-    return planteles
-      .filter((p) => p.inscripcion_equipo_id === inscripcionId)
-      .sort((a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es'));
-  }, [planteles, inscripcionId]);
+    const source = isPreviewMode
+      ? (previewPlanteles ?? []).filter((p) => p.inscripcion_equipo_id === inscripcionId)
+      : (cachedRoster ?? []);
+    return [...source].sort(
+      (a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es')
+    );
+  }, [isPreviewMode, previewPlanteles, cachedRoster, inscripcionId]);
 
   const confCount = useMemo(
     () => roster.filter((p) => p.es_confederado).length,
@@ -181,7 +235,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
 
       {/* Main Content Split on Desktop: Roster + Matches */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Lista de Buena Fe (Public View: NO DNI, NO phone) */}
+        {/* Lista de Buena Fe (Public View: NO DNI, NO phone; loaded lazily for this team only) */}
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -189,16 +243,30 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
                 Lista de Buena Fe
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                {roster.length} {roster.length === 1 ? 'jugador' : 'jugadores'} ·{' '}
-                <span className="font-semibold text-amber-700">
-                  {confCount} {confCount === 1 ? 'confederado' : 'confederados'}
-                </span>{' '}
-                (máx. 3 simultáneos en cancha)
+                {loadingRoster ? (
+                  'Cargando plantel...'
+                ) : (
+                  <>
+                    {roster.length} {roster.length === 1 ? 'jugador' : 'jugadores'} ·{' '}
+                    <span className="font-semibold text-amber-700">
+                      {confCount} {confCount === 1 ? 'confederado' : 'confederados'}
+                    </span>{' '}
+                    (máx. 3 simultáneos en cancha)
+                  </>
+                )}
               </p>
             </div>
           </div>
 
-          {roster.length === 0 ? (
+          {loadingRoster ? (
+            <div className="p-5 space-y-3" aria-busy="true" aria-label="Cargando Lista de Buena Fe">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-11 bg-slate-100 rounded-xl animate-pulse" />
+              ))}
+            </div>
+          ) : rosterError ? (
+            <div className="p-8 text-center text-sm text-red-700">{rosterError}</div>
+          ) : roster.length === 0 ? (
             <div className="p-8 text-center space-y-2">
               <Users className="w-7 h-7 text-slate-300 mx-auto" />
               <p className="text-sm text-slate-500">

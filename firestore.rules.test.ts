@@ -126,3 +126,34 @@ test('estadisticas_partido is publicly readable, Admin-only write, non-PII, and 
   assert.ok(matchBlock.includes("affectedKeys().hasOnly(['puntos'])"));
 });
 
+test('public_snapshots and public_stats allow public get, deny list, restrict writes/deletes to Admin, enforce map size caps, and block reserved tournament IDs', () => {
+  assert.ok(rulesSource.includes("return id in ['_index', '_equipos'];"));
+  assert.ok(rulesSource.includes('!isReservedPublicSnapshotId(torneoId)'));
+
+  const snapBlock =
+    rulesSource.match(/match \/public_snapshots\/\{docId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(snapBlock.includes('allow get: if isValidId(docId);'));
+  assert.ok(snapBlock.includes('allow list: if false;'));
+  assert.ok(snapBlock.includes('isValidPublicIndex(incoming())'));
+  assert.ok(snapBlock.includes('isValidPublicEquipos(incoming())'));
+  assert.ok(snapBlock.includes('isValidPublicTorneoSnapshot(incoming())'));
+  assert.ok(snapBlock.includes('allow delete: if isVerified() && isValidId(docId) && isAdmin();'));
+
+  const statsBlock =
+    rulesSource.match(/match \/public_stats\/\{categoriaId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(statsBlock.includes('allow get: if isValidId(categoriaId);'));
+  assert.ok(statsBlock.includes('allow list: if false;'));
+  assert.ok(statsBlock.includes('isValidPublicStats(incoming(), categoriaId) && isAdmin()'));
+  assert.ok(statsBlock.includes('allow delete: if isVerified() && isValidId(categoriaId) && isAdmin();'));
+
+  // Size caps keep documents comfortably under 1 MiB
+  assert.ok(rulesSource.includes('data.torneos.size() <= 100'));
+  assert.ok(rulesSource.includes('data.equipos.size() <= 400'));
+  assert.ok(rulesSource.includes('data.categorias.size() <= 50'));
+  assert.ok(rulesSource.includes('data.zonas.size() <= 200'));
+  assert.ok(rulesSource.includes('data.inscripciones.size() <= 300'));
+  assert.ok(rulesSource.includes('data.partidos.size() <= 800'));
+  assert.ok(rulesSource.includes('data.partidos.size() <= 400'));
+});
+
+

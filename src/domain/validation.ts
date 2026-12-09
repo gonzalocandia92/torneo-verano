@@ -224,6 +224,10 @@ export function fromDatetimeLocalValue(localValue: string): string | null {
   return d.toISOString();
 }
 
+export function isReservedPublicSnapshotId(id: string): boolean {
+  return id === '_index' || id === '_equipos';
+}
+
 const ESTADO_PRIORITY: Record<TorneoEstado, number> = {
   en_curso: 0,
   inscripcion: 1,
@@ -231,12 +235,18 @@ const ESTADO_PRIORITY: Record<TorneoEstado, number> = {
   borrador: 3,
 };
 
-export function selectDefaultTournament(torneos: Torneo[]): Torneo | null {
+export function selectDefaultTournament<
+  T extends Pick<Torneo, 'id' | 'estado'> & { fecha_inicio?: string; nombre?: string },
+>(torneos: T[]): T | null {
   if (torneos.length === 0) return null;
   const sorted = [...torneos].sort((a, b) => {
     const prioDiff = ESTADO_PRIORITY[a.estado] - ESTADO_PRIORITY[b.estado];
     if (prioDiff !== 0) return prioDiff;
-    return b.fecha_inicio.localeCompare(a.fecha_inicio);
+    if (a.fecha_inicio && b.fecha_inicio) {
+      const dateDiff = b.fecha_inicio.localeCompare(a.fecha_inicio);
+      if (dateDiff !== 0) return dateDiff;
+    }
+    return (a.nombre ?? a.id).localeCompare(b.nombre ?? b.id, 'es');
   });
   return sorted[0];
 }

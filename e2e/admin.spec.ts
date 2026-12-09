@@ -82,6 +82,7 @@ test.describe.serial('admin: flujos completos', () => {
     await expect(admin.getByText(/Resultado guardado/i)).toBeVisible({ timeout: 15_000 });
   });
 
+  // eslint-disable-next-line no-empty-pattern
   test('planilla: el admin ve DNI y badge CONF y puede exportarla a PDF', async ({}, testInfo) => {
     await admin.getByRole('button', { name: 'Ver Planilla' }).first().click();
     const sheet = admin.getByRole('dialog', { name: 'Planilla de Partido' });

@@ -1,15 +1,19 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Info, Lock, Printer, ShieldCheck, Users } from 'lucide-react';
 import type {
-  Jugador,
   Partido,
+  PlantelJugador,
   PlantelJugadorPrivado,
   PublicTournamentSnapshot,
 } from '../../domain/types';
 import { buildMatchSheetTeamData, type MatchSheetTeamData } from '../../domain/matchSheet';
 import { formatPartidoFaseLabel } from '../../domain/playoffs';
 import { formatMatchDateTime, formatParciales } from '../../domain/validation';
+import {
+  fetchPlantelesByInscripcion,
+  fetchPlantelesPrivadoByInscripcion,
+} from '../../services/tournamentService';
 import { ConfBadge, MATCH_STATUS_LABEL, WoBadge } from './Badges';
 import { TeamAvatar } from './TeamAvatar';
 
@@ -18,7 +22,6 @@ interface MatchSheetModalProps {
   data: PublicTournamentSnapshot;
   viewerRole: 'admin' | 'delegado';
   delegateEquipoId?: string;
-  jugadores?: Jugador[];
   plantelesPrivado?: PlantelJugadorPrivado[];
   onClose: () => void;
 }
@@ -26,7 +29,8 @@ interface MatchSheetModalProps {
 const TeamSheetColumn: React.FC<{
   sideLabel: 'LOCAL' | 'VISITANTE';
   team: MatchSheetTeamData;
-}> = ({ sideLabel, team }) => {
+  loading: boolean;
+}> = ({ sideLabel, team, loading }) => {
   const teamName = team.equipo?.nombre ?? 'Equipo';
   const teamShort = team.equipo?.nombre_corto ?? 'EQ';
   const teamColor = team.equipo?.color_primario ?? '#334155';
@@ -53,7 +57,9 @@ const TeamSheetColumn: React.FC<{
           </div>
         </div>
         <span className="text-xs font-semibold text-slate-600 tabular-nums whitespace-nowrap shrink-0">
-          {team.players.length} {team.players.length === 1 ? 'jugador' : 'jugadores'}
+          {loading
+            ? '...'
+            : `${team.players.length} ${team.players.length === 1 ? 'jugador' : 'jugadores'}`}
         </span>
       </div>
 
@@ -71,7 +77,13 @@ const TeamSheetColumn: React.FC<{
       </div>
 
       {/* Players Table */}
-      {team.players.length === 0 ? (
+      {loading ? (
+        <div className="p-5 space-y-2.5" aria-busy="true">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-9 bg-slate-100 rounded-lg animate-pulse" />
+          ))}
+        </div>
+      ) : team.players.length === 0 ? (
         <div className="p-6 text-center text-sm text-slate-500">
           Sin jugadores habilitados cargados en este plantel.
         </div>
@@ -128,7 +140,7 @@ const TeamSheetColumn: React.FC<{
         </div>
       )}
 
-      {team.disabledCount > 0 && (
+      {!loading && team.disabledCount > 0 && (
         <div className="px-4 py-2 border-t border-slate-100 bg-slate-50 text-[11px] text-slate-500">
           Se omitieron {team.disabledCount}{' '}
           {team.disabledCount === 1 ? 'jugador inhabilitado' : 'jugadores inhabilitados'}.
@@ -143,10 +155,13 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
   data,
   viewerRole,
   delegateEquipoId,
-  jugadores,
   plantelesPrivado,
   onClose,
 }) => {
+  const [matchPlanteles, setMatchPlanteles] = useState<PlantelJugador[]>([]);
+  const [adminPrivados, setAdminPrivados] = useState<PlantelJugadorPrivado[]>([]);
+  const [loadingRosters, setLoadingRosters] = useState(true);
+
   useEffect(() => {
     document.body.classList.add('match-sheet-open');
     const onKeyDown = (e: KeyboardEvent) => {
@@ -158,6 +173,44 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [onClose]);
+
+  // Lazy-load ONLY the 2 teams involved in this match (zero reads of other teams or full `jugadores`)
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingRosters(true);
+
+    const load = async () => {
+      try {
+        const [localRows, visitRows] = await Promise.all([
+          fetchPlantelesByInscripcion(partido.local_id),
+          fetchPlantelesByInscripcion(partido.visitante_id),
+        ]);
+        let privRows: PlantelJugadorPrivado[] = [];
+        if (viewerRole === 'admin') {
+          const [localPriv, visitPriv] = await Promise.all([
+            fetchPlantelesPrivadoByInscripcion(partido.local_id),
+            fetchPlantelesPrivadoByInscripcion(partido.visitante_id),
+          ]);
+          privRows = [...localPriv, ...visitPriv];
+        }
+        if (!cancelled) {
+          setMatchPlanteles([...localRows, ...visitRows]);
+          setAdminPrivados(privRows);
+        }
+      } catch (err) {
+        console.error('Error al cargar planteles de planilla:', err);
+      } finally {
+        if (!cancelled) {
+          setLoadingRosters(false);
+        }
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [partido.local_id, partido.visitante_id, viewerRole]);
 
   const categoria = useMemo(
     () => data.categorias.find((c) => c.id === partido.categoria_id) ?? null,
@@ -197,9 +250,9 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
 
   const dniByJugadorId = useMemo(() => {
     const map = new Map<string, string>();
-    if (viewerRole === 'admin' && jugadores) {
-      for (const j of jugadores) {
-        map.set(j.id, j.dni);
+    if (viewerRole === 'admin') {
+      for (const priv of adminPrivados) {
+        map.set(priv.jugador_id, priv.dni);
       }
     } else if (viewerRole === 'delegado' && plantelesPrivado && delegateEquipoId) {
       for (const priv of plantelesPrivado) {
@@ -209,7 +262,7 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
       }
     }
     return map;
-  }, [viewerRole, jugadores, plantelesPrivado, delegateEquipoId]);
+  }, [viewerRole, adminPrivados, plantelesPrivado, delegateEquipoId]);
 
   const canViewLocalDni =
     viewerRole === 'admin' ||
@@ -225,11 +278,11 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
       buildMatchSheetTeamData({
         inscripcionId: partido.local_id,
         equipo: localEquipo,
-        planteles: data.planteles,
+        planteles: matchPlanteles,
         canViewDni: canViewLocalDni,
         dniByJugadorId,
       }),
-    [partido.local_id, localEquipo, data.planteles, canViewLocalDni, dniByJugadorId]
+    [partido.local_id, localEquipo, matchPlanteles, canViewLocalDni, dniByJugadorId]
   );
 
   const visitanteTeamData = useMemo(
@@ -237,11 +290,11 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
       buildMatchSheetTeamData({
         inscripcionId: partido.visitante_id,
         equipo: visitanteEquipo,
-        planteles: data.planteles,
+        planteles: matchPlanteles,
         canViewDni: canViewVisitanteDni,
         dniByJugadorId,
       }),
-    [partido.visitante_id, visitanteEquipo, data.planteles, canViewVisitanteDni, dniByJugadorId]
+    [partido.visitante_id, visitanteEquipo, matchPlanteles, canViewVisitanteDni, dniByJugadorId]
   );
 
   const isFinished =
@@ -388,8 +441,12 @@ export const MatchSheetModal: React.FC<MatchSheetModalProps> = ({
 
           {/* Both Rosters Side-by-Side (Stacked on Mobile, 2 Columns on Desktop & Print) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 print:grid-cols-2 gap-5 print:gap-4 items-start">
-            <TeamSheetColumn sideLabel="LOCAL" team={localTeamData} />
-            <TeamSheetColumn sideLabel="VISITANTE" team={visitanteTeamData} />
+            <TeamSheetColumn sideLabel="LOCAL" team={localTeamData} loading={loadingRosters} />
+            <TeamSheetColumn
+              sideLabel="VISITANTE"
+              team={visitanteTeamData}
+              loading={loadingRosters}
+            />
           </div>
 
           {/* Print-Only Signatures Footer */}

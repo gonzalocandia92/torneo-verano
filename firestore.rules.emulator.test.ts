@@ -639,3 +639,164 @@ test('estadisticas_partido: rejects extra/PII fields, negative or out-of-range/n
   await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { categoria_id: 'cat_exp' }));
 });
 
+// -----------------------------------------------------------------------------
+// Phase 2.1: Precomputed Public Docs (public_snapshots & public_stats)
+// -----------------------------------------------------------------------------
+test('public_snapshots & public_stats: anon get succeeds, list denied, only admin writes, delegate & anon denied writes', async () => {
+  const adminDb = asAdmin();
+  const now = Timestamp.now();
+
+  const validIndex = {
+    torneos: {
+      t1: { id: 't1', nombre: 'Torneo Abierto', slug: 'torneo-abierto', estado: 'en_curso', logo_url: null },
+    },
+    actualizado_en: now,
+  };
+  const validEquipos = {
+    equipos: {
+      e1: { id: 'e1', nombre: 'Equipo 1', nombre_corto: 'EQ1', escudo_url: null, color_primario: '#112233' },
+    },
+    actualizado_en: now,
+  };
+  const validTorneoSnap = {
+    torneo: { id: 't1', nombre: 'Torneo Abierto', slug: 'torneo-abierto', estado: 'en_curso' },
+    categorias: { cat1: { id: 'cat1', torneo_id: 't1', nombre: 'Libre', formato: 'todos_contra_todos' } },
+    zonas: {},
+    inscripciones: { cat1__e1: { id: 'cat1__e1', categoria_id: 'cat1', equipo_id: 'e1', estado: 'aprobado' } },
+    partidos: {},
+    actualizado_en: now,
+  };
+  const validStats = {
+    categoria_id: 'cat1',
+    partidos: {
+      p1: [{ jugador_id: JUG_1, nombre_completo: 'Juan Perez', dorsal: 7, equipo_id: 'e1', puntos: 18 }],
+    },
+    actualizado_en: now,
+  };
+
+  // Admin can create and update all public snapshot & stats docs
+  await assertSucceeds(setDoc(doc(adminDb, 'public_snapshots', '_index'), validIndex));
+  await assertSucceeds(setDoc(doc(adminDb, 'public_snapshots', '_equipos'), validEquipos));
+  await assertSucceeds(setDoc(doc(adminDb, 'public_snapshots', 't1'), validTorneoSnap));
+  await assertSucceeds(setDoc(doc(adminDb, 'public_stats', 'cat1'), validStats));
+
+  await assertSucceeds(updateDoc(doc(adminDb, 'public_snapshots', 't1'), {
+    'partidos.p1': { id: 'p1', categoria_id: 'cat1', estado: 'programado' },
+    actualizado_en: Timestamp.now(),
+  }));
+  await assertSucceeds(updateDoc(doc(adminDb, 'public_stats', 'cat1'), {
+    'partidos.p2': [{ jugador_id: JUG_2, nombre_completo: 'Pedro Gomez', dorsal: 9, equipo_id: 'e2', puntos: 12 }],
+    actualizado_en: Timestamp.now(),
+  }));
+
+  // Anon can `get` exact docs, CANNOT `list` either collection
+  await assertSucceeds(getDoc(doc(asAnon(), 'public_snapshots', '_index')));
+  await assertSucceeds(getDoc(doc(asAnon(), 'public_snapshots', '_equipos')));
+  await assertSucceeds(getDoc(doc(asAnon(), 'public_snapshots', 't1')));
+  await assertSucceeds(getDoc(doc(asAnon(), 'public_stats', 'cat1')));
+  await assertFails(getDocs(collection(asAnon(), 'public_snapshots')));
+  await assertFails(getDocs(collection(asAnon(), 'public_stats')));
+  await assertFails(getDocs(collection(adminDb, 'public_snapshots')));
+  await assertFails(getDocs(collection(adminDb, 'public_stats')));
+
+  // Delegate CANNOT write or delete public_snapshots or public_stats
+  await assertFails(setDoc(doc(asDelA(), 'public_snapshots', '_index'), validIndex));
+  await assertFails(updateDoc(doc(asDelA(), 'public_snapshots', '_equipos'), { actualizado_en: Timestamp.now() }));
+  await assertFails(setDoc(doc(asDelA(), 'public_snapshots', 't1'), validTorneoSnap));
+  await assertFails(deleteDoc(doc(asDelA(), 'public_snapshots', 't1')));
+  await assertFails(setDoc(doc(asDelA(), 'public_stats', 'cat1'), validStats));
+  await assertFails(deleteDoc(doc(asDelA(), 'public_stats', 'cat1')));
+
+  // Anon CANNOT write or delete public_snapshots or public_stats
+  await assertFails(setDoc(doc(asAnon(), 'public_snapshots', '_index'), validIndex));
+  await assertFails(setDoc(doc(asAnon(), 'public_snapshots', 't1'), validTorneoSnap));
+  await assertFails(setDoc(doc(asAnon(), 'public_stats', 'cat1'), validStats));
+
+  // Admin CAN delete public_snapshots & public_stats (for Reset / tournament deletion)
+  await assertSucceeds(deleteDoc(doc(adminDb, 'public_snapshots', 't1')));
+  await assertSucceeds(deleteDoc(doc(adminDb, 'public_stats', 'cat1')));
+});
+
+test('public_snapshots & torneos: rejects reserved tournament IDs, invalid fields, and maps exceeding size caps', async () => {
+  const adminDb = asAdmin();
+  const now = Timestamp.now();
+
+  // Reserved tournament IDs _index and _equipos cannot be created in /torneos
+  const validTorneoPayload = {
+    nombre: 'Torneo Reservado',
+    slug: 'torneo-reservado',
+    fecha_inicio: '2026-01-01',
+    fecha_fin: '2026-12-31',
+    fecha_limite_lista: null,
+    estado: 'en_curso',
+    pts_victoria: 2,
+    pts_derrota: 1,
+    pts_wo: 0,
+    logo_url: null,
+  };
+  await assertFails(setDoc(doc(adminDb, 'torneos', '_index'), validTorneoPayload));
+  await assertFails(setDoc(doc(adminDb, 'torneos', '_equipos'), validTorneoPayload));
+
+  // Extra fields (e.g. planteles or equipos inside tournament snapshot) are rejected
+  await assertFails(setDoc(doc(adminDb, 'public_snapshots', 't1'), {
+    torneo: { id: 't1' },
+    categorias: {},
+    zonas: {},
+    inscripciones: {},
+    partidos: {},
+    planteles: {},
+    actualizado_en: now,
+  }));
+  await assertFails(setDoc(doc(adminDb, 'public_snapshots', '_index'), {
+    torneos: {},
+    extra: true,
+    actualizado_en: now,
+  }));
+  await assertFails(setDoc(doc(adminDb, 'public_stats', 'cat1'), {
+    categoria_id: 'cat1',
+    partidos: {},
+    dni: '38111222',
+    actualizado_en: now,
+  }));
+  // Mismatched categoria_id in public_stats rejected
+  await assertFails(setDoc(doc(adminDb, 'public_stats', 'cat1'), {
+    categoria_id: 'cat_other',
+    partidos: {},
+    actualizado_en: now,
+  }));
+
+  // Maps exceeding size limits are rejected (torneos > 100, categorias > 50, public_stats.partidos > 400)
+  const tooManyTorneos: Record<string, unknown> = {};
+  for (let i = 0; i <= 100; i += 1) {
+    tooManyTorneos[`t_${i}`] = { id: `t_${i}` };
+  }
+  await assertFails(setDoc(doc(adminDb, 'public_snapshots', '_index'), {
+    torneos: tooManyTorneos,
+    actualizado_en: now,
+  }));
+
+  const tooManyCats: Record<string, unknown> = {};
+  for (let i = 0; i <= 50; i += 1) {
+    tooManyCats[`c_${i}`] = { id: `c_${i}` };
+  }
+  await assertFails(setDoc(doc(adminDb, 'public_snapshots', 't1'), {
+    torneo: { id: 't1' },
+    categorias: tooManyCats,
+    zonas: {},
+    inscripciones: {},
+    partidos: {},
+    actualizado_en: now,
+  }));
+
+  const tooManyStatsPartidos: Record<string, unknown> = {};
+  for (let i = 0; i <= 400; i += 1) {
+    tooManyStatsPartidos[`p_${i}`] = [];
+  }
+  await assertFails(setDoc(doc(adminDb, 'public_stats', 'cat1'), {
+    categoria_id: 'cat1',
+    partidos: tooManyStatsPartidos,
+    actualizado_en: now,
+  }));
+});
+
+

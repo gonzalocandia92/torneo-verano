@@ -180,9 +180,10 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   };
 
   const handleDeleteCategoria = async (id: string) => {
+    if (!activeTorneoId) return;
     setSaving(true);
     try {
-      await deleteCategoria(id);
+      await deleteCategoria(id, activeTorneoId);
       await onRefresh();
       setConfirmDeleteKey(null);
       notify('ok', 'Categoría eliminada.');
@@ -195,15 +196,18 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
 
   const handleSaveZona = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCategoriaId) return;
+    if (!activeCategoriaId || !activeTorneoId) return;
     setSaving(true);
     setFeedback(null);
     try {
-      await saveZona({
-        id: editingZonaId ?? undefined,
-        categoria_id: activeCategoriaId,
-        nombre: zonaNombre,
-      });
+      await saveZona(
+        {
+          id: editingZonaId ?? undefined,
+          categoria_id: activeCategoriaId,
+          nombre: zonaNombre,
+        },
+        activeTorneoId
+      );
       await onRefresh();
       setZonaNombre('');
       setEditingZonaId(null);
@@ -221,9 +225,10 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   };
 
   const handleDeleteZona = async (id: string) => {
+    if (!activeTorneoId) return;
     setSaving(true);
     try {
-      await deleteZona(id);
+      await deleteZona(id, activeTorneoId);
       await onRefresh();
       setConfirmDeleteKey(null);
       notify('ok', 'Zona eliminada.');

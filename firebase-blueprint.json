@@ -503,6 +503,89 @@
       },
       "required": ["email", "equipo_id", "activo", "creado_por"]
     },
+    "PublicSnapshotsIndex": {
+      "title": "PublicSnapshotsIndex",
+      "description": "Índice compacto de torneos (public_snapshots/_index) para carga pública de 3 lecturas.",
+      "type": "object",
+      "properties": {
+        "torneos": {
+          "type": "object",
+          "description": "Mapa indexado por torneoId con { id, nombre, slug, estado, logo_url }"
+        },
+        "actualizado_en": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore serverTimestamp de última actualización"
+        }
+      },
+      "required": ["torneos", "actualizado_en"]
+    },
+    "PublicSnapshotsEquipos": {
+      "title": "PublicSnapshotsEquipos",
+      "description": "Catálogo global de equipos (public_snapshots/_equipos) separado de los torneos.",
+      "type": "object",
+      "properties": {
+        "equipos": {
+          "type": "object",
+          "description": "Mapa indexado por equipoId con { id, nombre, nombre_corto, escudo_url, color_primario }"
+        },
+        "actualizado_en": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore serverTimestamp de última actualización"
+        }
+      },
+      "required": ["equipos", "actualizado_en"]
+    },
+    "PublicTorneoSnapshot": {
+      "title": "PublicTorneoSnapshot",
+      "description": "Documento precalculado por torneo (public_snapshots/{torneoId}) con mapas indexados por ID; sin equipos ni planteles.",
+      "type": "object",
+      "properties": {
+        "torneo": {
+          "type": "object"
+        },
+        "categorias": {
+          "type": "object"
+        },
+        "zonas": {
+          "type": "object"
+        },
+        "inscripciones": {
+          "type": "object"
+        },
+        "partidos": {
+          "type": "object"
+        },
+        "actualizado_en": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["torneo", "categorias", "zonas", "inscripciones", "partidos", "actualizado_en"]
+    },
+    "PublicStats": {
+      "title": "PublicStats",
+      "description": "Documento precalculado de goleadores por categoría (public_stats/{categoriaId}), sin PII.",
+      "type": "object",
+      "properties": {
+        "categoria_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partidos": {
+          "type": "object",
+          "description": "Mapa partidoId -> array de { jugador_id, nombre_completo, dorsal, equipo_id, puntos }"
+        },
+        "actualizado_en": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["categoria_id", "partidos", "actualizado_en"]
+    },
     "SystemBootstrap": {
       "title": "SystemBootstrap",
       "description": "Documento centinela para registrar al primer administrador inicial una única vez.",
@@ -522,9 +605,17 @@
     }
   },
   "firestore": {
+    "/public_snapshots/{docId}": {
+      "schema": { "$ref": "#/entities/PublicTorneoSnapshot" },
+      "description": "Documentos públicos precalculados (_index, _equipos y {torneoId}). Lectura puntual pública (get), listado bloqueado, escritura/borrado solo Admin."
+    },
+    "/public_stats/{categoriaId}": {
+      "schema": { "$ref": "#/entities/PublicStats" },
+      "description": "Estadísticas de goleadores precalculadas por categoría sin PII. Lectura puntual pública (get), listado bloqueado, escritura/borrado solo Admin."
+    },
     "/torneos/{torneoId}": {
       "schema": { "$ref": "#/entities/Torneo" },
-      "description": "Torneos de básquet (lectura pública, escritura Admin)."
+      "description": "Torneos de básquet (lectura pública, escritura Admin; IDs _index y _equipos reservados)."
     },
     "/categorias/{categoriaId}": {
       "schema": { "$ref": "#/entities/Categoria" },

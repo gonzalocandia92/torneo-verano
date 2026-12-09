@@ -1,22 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Medal } from 'lucide-react';
 import type {
   Equipo,
-  EstadisticaPartido,
   InscripcionEquipo,
   Partido,
-  PlantelJugador,
+  PublicStatLine,
 } from '../../domain/types';
 import { calculateScorersLeaderboard } from '../../domain/scorers';
-import { fetchEstadisticasByCategoria } from '../../services/tournamentService';
-import { ConfBadge } from '../shared/Badges';
+import { fetchPublicStats } from '../../services/tournamentService';
 import { TeamAvatar } from '../shared/TeamAvatar';
 
 interface ScorersViewProps {
   categoriaId: string;
   categoriaNombre: string;
   isPreviewMode: boolean;
-  planteles: PlantelJugador[];
+  refreshVersion: number;
   equipos: Equipo[];
   inscripciones: InscripcionEquipo[];
   partidos: Partido[];
@@ -27,41 +25,47 @@ export const ScorersView: React.FC<ScorersViewProps> = ({
   categoriaId,
   categoriaNombre,
   isPreviewMode,
-  planteles,
+  refreshVersion,
   equipos,
   inscripciones,
   partidos,
   onSelectTeam,
 }) => {
-  const [estadisticas, setEstadisticas] = useState<EstadisticaPartido[]>([]);
+  const [partidosStats, setPartidosStats] = useState<Record<string, PublicStatLine[]>>({});
   const [loading, setLoading] = useState<boolean>(!isPreviewMode);
   const [error, setError] = useState<string | null>(null);
   const [selectedEquipoId, setSelectedEquipoId] = useState<string>('all');
+  const prevRefreshVersionRef = useRef<number>(refreshVersion);
 
-  const loadScorers = useCallback(async () => {
-    if (isPreviewMode) {
-      setEstadisticas([]);
-      setLoading(false);
+  const loadScorers = useCallback(
+    async (forceRefresh = false) => {
+      if (isPreviewMode) {
+        setPartidosStats({});
+        setLoading(false);
+        setError(null);
+        return;
+      }
+      setLoading(true);
       setError(null);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const stats = await fetchEstadisticasByCategoria(categoriaId);
-      setEstadisticas(stats);
-    } catch (err) {
-      console.error('Error al cargar goleadores:', err);
-      setError('No pudimos cargar las estadísticas de goleadores. Reintentá en unos segundos.');
-    } finally {
-      setLoading(false);
-    }
-  }, [categoriaId, isPreviewMode]);
+      try {
+        const doc = await fetchPublicStats(categoriaId, forceRefresh);
+        setPartidosStats(doc?.partidos ?? {});
+      } catch (err) {
+        console.error('Error al cargar goleadores:', err);
+        setError('No pudimos cargar las estadísticas de goleadores. Reintentá en unos segundos.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [categoriaId, isPreviewMode]
+  );
 
   useEffect(() => {
+    const isManualRefresh = prevRefreshVersionRef.current !== refreshVersion;
+    prevRefreshVersionRef.current = refreshVersion;
     setSelectedEquipoId('all');
-    void loadScorers();
-  }, [loadScorers]);
+    void loadScorers(isManualRefresh);
+  }, [loadScorers, refreshVersion]);
 
   const equipoMap = useMemo(() => new Map(equipos.map((e) => [e.id, e])), [equipos]);
 
@@ -76,14 +80,13 @@ export const ScorersView: React.FC<ScorersViewProps> = ({
   const allScorers = useMemo(
     () =>
       calculateScorersLeaderboard({
-        estadisticas,
-        planteles,
+        partidosStats,
         equipos,
         inscripciones,
         partidos,
         categoriaId,
       }),
-    [estadisticas, planteles, equipos, inscripciones, partidos, categoriaId]
+    [partidosStats, equipos, inscripciones, partidos, categoriaId]
   );
 
   const visibleScorers = useMemo(() => {
@@ -140,7 +143,7 @@ export const ScorersView: React.FC<ScorersViewProps> = ({
           <p className="text-sm text-slate-700 font-medium">{error}</p>
           <button
             type="button"
-            onClick={() => void loadScorers()}
+            onClick={() => void loadScorers(true)}
             className="px-4 py-2 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 min-h-[44px]"
           >
             Reintentar
@@ -210,7 +213,6 @@ export const ScorersView: React.FC<ScorersViewProps> = ({
                           <span className="font-semibold text-slate-900 leading-snug">
                             {row.nombre_completo}
                           </span>
-                          {row.es_confederado && <ConfBadge />}
                         </div>
                       </td>
 

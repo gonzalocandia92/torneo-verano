@@ -29,6 +29,7 @@ import { formatPartidoFaseLabel, isPlayoffFase } from '../../domain/playoffs';
 import { useAuth } from '../../context/AuthContext';
 import {
   delegateAddOrUpdatePlantelJugador,
+  fetchPlantelesByInscripcion,
   fetchPlantelesPrivadoForEquipo,
   removePlantelJugador,
 } from '../../services/tournamentService';
@@ -44,7 +45,6 @@ import { MatchSheetModal } from '../shared/MatchSheetModal';
 
 interface DelegatePortalProps {
   data: PublicTournamentSnapshot;
-  onRefreshPublic: () => Promise<void>;
   onExitToPublic: () => void;
 }
 
@@ -63,7 +63,6 @@ const EMPTY_FORM = {
 
 export const DelegatePortal: React.FC<DelegatePortalProps> = ({
   data,
-  onRefreshPublic,
   onExitToPublic,
 }) => {
   const { user, profile, logout } = useAuth();
@@ -74,6 +73,10 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
   const [sheetPartido, setSheetPartido] = useState<Partido | null>(null);
   const [privados, setPrivados] = useState<PlantelJugadorPrivado[]>([]);
   const [loadingPrivados, setLoadingPrivados] = useState(true);
+  const [rosterByInscripcion, setRosterByInscripcion] = useState<
+    Record<string, PlantelJugador[]>
+  >({});
+  const [loadingRoster, setLoadingRoster] = useState(false);
 
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -138,12 +141,33 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
     return myInscripciones[0] ?? null;
   }, [myInscripciones, selectedInscripcionId]);
 
+  const activeInscripcionId = activeEntry?.ins.id ?? '';
+
+  const loadRosterForInscripcion = useCallback(async (inscripcionId: string) => {
+    if (!inscripcionId) return;
+    setLoadingRoster(true);
+    try {
+      const rows = await fetchPlantelesByInscripcion(inscripcionId);
+      setRosterByInscripcion((prev) => ({ ...prev, [inscripcionId]: rows }));
+    } catch (err) {
+      console.error('Error al cargar plantel público del equipo:', err);
+    } finally {
+      setLoadingRoster(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeInscripcionId) return;
+    if (rosterByInscripcion[activeInscripcionId] !== undefined) return;
+    void loadRosterForInscripcion(activeInscripcionId);
+  }, [activeInscripcionId, rosterByInscripcion, loadRosterForInscripcion]);
+
   const activeRoster = useMemo(() => {
-    if (!activeEntry) return [];
-    return data.planteles
-      .filter((p) => p.inscripcion_equipo_id === activeEntry.ins.id)
-      .sort((a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es'));
-  }, [data.planteles, activeEntry]);
+    if (!activeInscripcionId) return [];
+    return [...(rosterByInscripcion[activeInscripcionId] ?? [])].sort(
+      (a, b) => a.dorsal - b.dorsal || a.nombre_completo.localeCompare(b.nombre_completo, 'es')
+    );
+  }, [rosterByInscripcion, activeInscripcionId]);
 
   const privadoByPlantelId = useMemo(
     () => new Map(privados.map((p) => [p.id, p])),
@@ -184,9 +208,13 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
     [activeRoster]
   );
 
-  const handleRefreshAll = useCallback(async () => {
-    await Promise.all([onRefreshPublic(), loadPrivateRoster()]);
-  }, [onRefreshPublic, loadPrivateRoster]);
+  // Only reload own team's roster & private mirror after mutations (zero public snapshot reads)
+  const handleRefreshOwnRoster = useCallback(async () => {
+    await Promise.all([
+      activeInscripcionId ? loadRosterForInscripcion(activeInscripcionId) : Promise.resolve(),
+      loadPrivateRoster(),
+    ]);
+  }, [activeInscripcionId, loadRosterForInscripcion, loadPrivateRoster]);
 
   const handleSubmitPlayer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -212,7 +240,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
         hasPrivateDoc: form.hasPrivateDoc,
         equipoNombreByInscripcion,
       });
-      await handleRefreshAll();
+      await handleRefreshOwnRoster();
       setForm(EMPTY_FORM);
       setFeedback({
         type: 'ok',
@@ -256,7 +284,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
     try {
       const hasPriv = privadoByPlantelId.has(p.id);
       await removePlantelJugador(p.id, { deletePrivateMirror: hasPriv });
-      await handleRefreshAll();
+      await handleRefreshOwnRoster();
       setConfirmDeleteId(null);
       if (form.isEdit && form.existingJugadorId === p.jugador_id) {
         setForm(EMPTY_FORM);
@@ -743,7 +771,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
                 </div>
               </div>
 
-              {loadingPrivados ? (
+              {loadingPrivados || loadingRoster ? (
                 <div className="p-8 text-center text-sm text-slate-500">Cargando plantel...</div>
               ) : activeRoster.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-500">

@@ -1,9 +1,8 @@
 import type {
   Equipo,
-  EstadisticaPartido,
   InscripcionEquipo,
   Partido,
-  PlantelJugador,
+  PublicStatLine,
   ScorerRow,
 } from './types';
 
@@ -18,8 +17,7 @@ export function isValidPlayerPoints(puntos: number): boolean {
 }
 
 export interface CalculateScorersParams {
-  estadisticas: EstadisticaPartido[];
-  planteles: PlantelJugador[];
+  partidosStats: Record<string, PublicStatLine[]>;
   equipos: Equipo[];
   inscripciones: InscripcionEquipo[];
   partidos: Partido[];
@@ -27,8 +25,9 @@ export interface CalculateScorersParams {
 }
 
 /**
- * Computes the category Goleadores (top scorers) leaderboard strictly from public
- * non-PII data (`estadisticas_partido`, `planteles_jugadores`, `equipos`).
+ * Computes the category Goleadores (top scorers) leaderboard strictly from the
+ * precomputed `public_stats/{categoriaId}` document + public snapshot (`partidos`,
+ * `equipos`, `inscripciones`), with zero reads of `planteles_jugadores` or `jugadores`.
  *
  * - Counts only stats belonging to `categoriaId` and `finalizado` matches.
  * - Counts distinct matches (`pj`) per player, including 0-point games if recorded.
@@ -36,8 +35,7 @@ export interface CalculateScorersParams {
  * - Sorts by: Total Points DESC -> Average (PPG) DESC -> Games Played ASC -> Name ASC.
  */
 export function calculateScorersLeaderboard({
-  estadisticas,
-  planteles,
+  partidosStats,
   equipos,
   inscripciones,
   partidos,
@@ -48,13 +46,6 @@ export function calculateScorersLeaderboard({
       .filter((p) => p.categoria_id === categoriaId && p.estado === 'finalizado')
       .map((p) => p.id)
   );
-
-  const plantelByJugador = new Map<string, PlantelJugador>();
-  for (const pl of planteles) {
-    if (pl.categoria_id === categoriaId) {
-      plantelByJugador.set(pl.jugador_id, pl);
-    }
-  }
 
   const equipoMap = new Map(equipos.map((e) => [e.id, e]));
   const inscripcionByEquipo = new Map<string, InscripcionEquipo>();
@@ -68,31 +59,45 @@ export function calculateScorersLeaderboard({
     string,
     {
       jugador_id: string;
+      nombre_completo: string;
+      dorsal: number | null;
       equipo_id: string;
       partidoIds: Set<string>;
       puntos: number;
     }
   >();
 
-  for (const stat of estadisticas) {
-    if (stat.categoria_id !== categoriaId) continue;
-    if (!finishedPartidoIds.has(stat.partido_id)) continue;
-    if (!isValidPlayerPoints(stat.puntos)) continue;
+  for (const [partidoId, lines] of Object.entries(partidosStats)) {
+    if (!finishedPartidoIds.has(partidoId)) continue;
+    if (!Array.isArray(lines)) continue;
 
-    let entry = accByJugador.get(stat.jugador_id);
-    if (!entry) {
-      entry = {
-        jugador_id: stat.jugador_id,
-        equipo_id: stat.equipo_id,
-        partidoIds: new Set<string>(),
-        puntos: 0,
-      };
-      accByJugador.set(stat.jugador_id, entry);
-    }
-    if (!entry.partidoIds.has(stat.partido_id)) {
-      entry.partidoIds.add(stat.partido_id);
-      entry.puntos += stat.puntos;
-      entry.equipo_id = stat.equipo_id;
+    for (const line of lines) {
+      if (!isValidPlayerPoints(line.puntos)) continue;
+
+      let entry = accByJugador.get(line.jugador_id);
+      if (!entry) {
+        entry = {
+          jugador_id: line.jugador_id,
+          nombre_completo: line.nombre_completo || 'Jugador',
+          dorsal: line.dorsal ?? null,
+          equipo_id: line.equipo_id,
+          partidoIds: new Set<string>(),
+          puntos: 0,
+        };
+        accByJugador.set(line.jugador_id, entry);
+      }
+
+      if (!entry.partidoIds.has(partidoId)) {
+        entry.partidoIds.add(partidoId);
+        entry.puntos += line.puntos;
+        entry.equipo_id = line.equipo_id;
+        if (line.nombre_completo) {
+          entry.nombre_completo = line.nombre_completo;
+        }
+        if (line.dorsal !== null && line.dorsal !== undefined) {
+          entry.dorsal = line.dorsal;
+        }
+      }
     }
   }
 
@@ -102,18 +107,17 @@ export function calculateScorersLeaderboard({
     const pj = entry.partidoIds.size;
     if (pj === 0) continue;
 
-    const plantel = plantelByJugador.get(entry.jugador_id);
     const equipo = equipoMap.get(entry.equipo_id);
     const inscripcion = inscripcionByEquipo.get(entry.equipo_id);
 
     rows.push({
       posicion: 0,
       jugador_id: entry.jugador_id,
-      nombre_completo: plantel?.nombre_completo ?? 'Jugador',
-      dorsal: plantel?.dorsal ?? null,
-      es_confederado: plantel?.es_confederado ?? false,
+      nombre_completo: entry.nombre_completo,
+      dorsal: entry.dorsal,
+      es_confederado: false,
       equipo_id: entry.equipo_id,
-      inscripcion_id: inscripcion?.id ?? plantel?.inscripcion_equipo_id ?? null,
+      inscripcion_id: inscripcion?.id ?? null,
       equipo_nombre: equipo?.nombre ?? 'Equipo',
       equipo_nombre_corto: equipo?.nombre_corto ?? 'EQ',
       equipo_color: equipo?.color_primario ?? '#334155',

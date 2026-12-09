@@ -186,13 +186,57 @@ export interface ScorerRow {
   promedio: number;
 }
 
+export interface PublicTorneoSummary {
+  id: string;
+  nombre: string;
+  slug: string;
+  estado: TorneoEstado;
+  logo_url: string | null;
+}
+
+export interface PublicIndexDoc {
+  torneos: Record<string, PublicTorneoSummary>;
+  actualizado_en: string | null;
+}
+
+export interface PublicEquiposDoc {
+  equipos: Record<string, Equipo>;
+  actualizado_en: string | null;
+}
+
+export interface PublicTorneoDoc {
+  torneo: Torneo;
+  categorias: Record<string, Categoria>;
+  zonas: Record<string, Zona>;
+  inscripciones: Record<string, InscripcionEquipo>;
+  partidos: Record<string, Partido>;
+  actualizado_en: string | null;
+}
+
+export interface PublicStatLine {
+  jugador_id: string;
+  nombre_completo: string;
+  dorsal: number | null;
+  equipo_id: string;
+  puntos: number;
+}
+
+export interface PublicStatsDoc {
+  categoria_id: string;
+  partidos: Record<string, PublicStatLine[]>;
+  actualizado_en: string | null;
+}
+
 export interface PublicTournamentSnapshot {
   torneos: Torneo[];
+  torneoIndex?: PublicTorneoSummary[];
   categorias: Categoria[];
   zonas: Zona[];
   equipos: Equipo[];
   inscripciones: InscripcionEquipo[];
   planteles: PlantelJugador[];
   partidos: Partido[];
+  actualizado_en?: string | null;
 }
+
 

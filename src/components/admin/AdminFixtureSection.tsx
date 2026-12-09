@@ -14,11 +14,11 @@ import {
 } from 'lucide-react';
 import type {
   EstadisticaPartido,
-  Jugador,
   ParcialesPartido,
   Partido,
   PartidoEstado,
   PlantelJugador,
+  PublicStatLine,
   PublicTournamentSnapshot,
 } from '../../domain/types';
 import {
@@ -40,6 +40,7 @@ import {
   clearEstadisticasForPartido,
   deletePartido,
   fetchEstadisticasByPartido,
+  fetchPlantelesByInscripcion,
   saveEstadisticasPartido,
   savePartido,
 } from '../../services/tournamentService';
@@ -48,7 +49,6 @@ import { MatchSheetModal } from '../shared/MatchSheetModal';
 
 interface AdminFixtureSectionProps {
   data: PublicTournamentSnapshot;
-  jugadores: Jugador[];
   onRefresh: () => Promise<void>;
 }
 
@@ -79,16 +79,18 @@ interface ResultFormState {
   loadingStats: boolean;
   existingStats: EstadisticaPartido[];
   playerPoints: Record<string, string>;
+  localRoster: PlantelJugador[];
+  visitanteRoster: PlantelJugador[];
 }
 
 export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   data,
-  jugadores,
   onRefresh,
 }) => {
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
   const [sectionMode, setSectionMode] = useState<FixtureSectionMode>('regular');
+  const [rosterCache, setRosterCache] = useState<Record<string, PlantelJugador[]>>({});
 
   const [showMatchForm, setShowMatchForm] = useState(false);
   const [matchForm, setMatchForm] = useState<FixtureFormState>({
@@ -263,7 +265,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
 
   const handleSaveMatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCategoriaId) return;
+    if (!activeCategoriaId || !activeTorneoId) return;
     if (matchForm.mode === 'playoffs' && currentSlotConflict) {
       setFeedback({
         type: 'err',
@@ -281,32 +283,35 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       const isPO = matchForm.mode === 'playoffs';
       const fase = isPO ? matchForm.playoff_fase : 'regular';
 
-      await savePartido({
-        id: matchForm.id || undefined,
-        categoria_id: activeCategoriaId,
-        zona_id: isPO ? null : matchForm.zona_id || null,
-        fase,
-        numero_fecha: isPO
-          ? PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].roundOrder
-          : Number(matchForm.numero_fecha),
-        orden_llave: isPO ? Number(matchForm.orden_llave) : null,
-        local_id: matchForm.local_id,
-        visitante_id: matchForm.visitante_id,
-        fecha_hora:
-          matchForm.fecha_hora.length === 16
-            ? `${matchForm.fecha_hora}:00`
-            : matchForm.fecha_hora,
-        cancha: matchForm.cancha,
-        estado: existing?.estado ?? 'programado',
-        puntos_local: existing?.puntos_local ?? null,
-        puntos_visitante: existing?.puntos_visitante ?? null,
-        parciales_json: existing?.parciales_json ?? null,
-        cuarto_actual: existing?.cuarto_actual ?? 1,
-        faltas_equipo_local: existing?.faltas_equipo_local ?? 0,
-        faltas_equipo_visitante: existing?.faltas_equipo_visitante ?? 0,
-        tiempos_muertos_local: existing?.tiempos_muertos_local ?? 0,
-        tiempos_muertos_visitante: existing?.tiempos_muertos_visitante ?? 0,
-      });
+      await savePartido(
+        {
+          id: matchForm.id || undefined,
+          categoria_id: activeCategoriaId,
+          zona_id: isPO ? null : matchForm.zona_id || null,
+          fase,
+          numero_fecha: isPO
+            ? PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].roundOrder
+            : Number(matchForm.numero_fecha),
+          orden_llave: isPO ? Number(matchForm.orden_llave) : null,
+          local_id: matchForm.local_id,
+          visitante_id: matchForm.visitante_id,
+          fecha_hora:
+            matchForm.fecha_hora.length === 16
+              ? `${matchForm.fecha_hora}:00`
+              : matchForm.fecha_hora,
+          cancha: matchForm.cancha,
+          estado: existing?.estado ?? 'programado',
+          puntos_local: existing?.puntos_local ?? null,
+          puntos_visitante: existing?.puntos_visitante ?? null,
+          parciales_json: existing?.parciales_json ?? null,
+          cuarto_actual: existing?.cuarto_actual ?? 1,
+          faltas_equipo_local: existing?.faltas_equipo_local ?? 0,
+          faltas_equipo_visitante: existing?.faltas_equipo_visitante ?? 0,
+          tiempos_muertos_local: existing?.tiempos_muertos_local ?? 0,
+          tiempos_muertos_visitante: existing?.tiempos_muertos_visitante ?? 0,
+        },
+        activeTorneoId
+      );
       await onRefresh();
       setShowMatchForm(false);
       setFeedback({
@@ -332,6 +337,9 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   const openResultModal = (p: Partido) => {
     const hasPartials = Boolean(p.parciales_json && p.parciales_json.local.length > 0);
     setResultError(null);
+    const cachedLocal = rosterCache[p.local_id];
+    const cachedVisit = rosterCache[p.visitante_id];
+
     setResultModal({
       partido: p,
       estado: p.estado === 'programado' ? 'finalizado' : p.estado,
@@ -348,10 +356,21 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       loadingStats: true,
       existingStats: [],
       playerPoints: {},
+      localRoster: cachedLocal ?? [],
+      visitanteRoster: cachedVisit ?? [],
     });
 
-    void fetchEstadisticasByPartido(p.id)
-      .then((stats) => {
+    void Promise.all([
+      fetchEstadisticasByPartido(p.id),
+      cachedLocal ? Promise.resolve(cachedLocal) : fetchPlantelesByInscripcion(p.local_id),
+      cachedVisit ? Promise.resolve(cachedVisit) : fetchPlantelesByInscripcion(p.visitante_id),
+    ])
+      .then(([stats, localRows, visitRows]) => {
+        setRosterCache((prev) => ({
+          ...prev,
+          [p.local_id]: localRows,
+          [p.visitante_id]: visitRows,
+        }));
         const pointsMap: Record<string, string> = {};
         for (const s of stats) {
           pointsMap[s.jugador_id] = String(s.puntos);
@@ -363,6 +382,8 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             loadingStats: false,
             existingStats: stats,
             playerPoints: pointsMap,
+            localRoster: localRows,
+            visitanteRoster: visitRows,
             useScorers: stats.length > 0 ? true : prev.useScorers,
           };
         });
@@ -447,22 +468,30 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     }
 
     // Validate optional per-player points if enabled on a finalizado match
-    const scorerEntries: Array<{ jugador_id: string; equipo_id: string; puntos: number }> = [];
+    const scorerEntries: PublicStatLine[] = [];
     if (estado === 'finalizado' && resultModal.useScorers) {
       const localIns = inscripcionMap.get(partido.local_id);
       const visitIns = inscripcionMap.get(partido.visitante_id);
-      const rosterByJugador = new Map<string, { equipo_id: string; nombre: string }>();
+      const rosterByJugador = new Map<
+        string,
+        { equipo_id: string; nombre: string; dorsal: number | null }
+      >();
 
-      for (const plRow of data.planteles) {
-        if (plRow.inscripcion_equipo_id === partido.local_id && localIns) {
+      if (localIns) {
+        for (const plRow of resultModal.localRoster) {
           rosterByJugador.set(plRow.jugador_id, {
             equipo_id: localIns.equipo_id,
             nombre: plRow.nombre_completo,
+            dorsal: plRow.dorsal,
           });
-        } else if (plRow.inscripcion_equipo_id === partido.visitante_id && visitIns) {
+        }
+      }
+      if (visitIns) {
+        for (const plRow of resultModal.visitanteRoster) {
           rosterByJugador.set(plRow.jugador_id, {
             equipo_id: visitIns.equipo_id,
             nombre: plRow.nombre_completo,
+            dorsal: plRow.dorsal,
           });
         }
       }
@@ -481,21 +510,27 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         }
         scorerEntries.push({
           jugador_id: jugadorId,
+          nombre_completo: meta.nombre,
+          dorsal: meta.dorsal,
           equipo_id: meta.equipo_id,
           puntos: parsed,
         });
       }
     }
 
+    if (!activeTorneoId) return;
     setSaving(true);
     try {
-      await savePartido({
-        ...partido,
-        estado,
-        puntos_local: pl,
-        puntos_visitante: pv,
-        parciales_json: parciales,
-      });
+      await savePartido(
+        {
+          ...partido,
+          estado,
+          puntos_local: pl,
+          puntos_visitante: pv,
+          parciales_json: parciales,
+        },
+        activeTorneoId
+      );
 
       if (estado === 'finalizado' && resultModal.useScorers) {
         await saveEstadisticasPartido({
@@ -505,7 +540,11 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
           existingStats: resultModal.existingStats,
         });
       } else if (estado !== 'finalizado' && resultModal.existingStats.length > 0) {
-        await clearEstadisticasForPartido(resultModal.existingStats);
+        await clearEstadisticasForPartido(
+          partido.id,
+          partido.categoria_id,
+          resultModal.existingStats
+        );
       }
 
       await onRefresh();
@@ -525,9 +564,10 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   };
 
   const handleDeletePartido = async (id: string) => {
+    if (!activeTorneoId || !activeCategoriaId) return;
     setSaving(true);
     try {
-      await deletePartido(id);
+      await deletePartido(id, activeCategoriaId, activeTorneoId);
       await onRefresh();
       setConfirmDeleteId(null);
       setFeedback({
@@ -1269,13 +1309,12 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                       {resultModal.useScorers && (() => {
                         const renderTeamPointsEditor = (
                           inscripcionId: string,
+                          sourceRoster: PlantelJugador[],
                           sideLabel: string,
                           targetScoreStr: string
                         ) => {
-                          const roster: PlantelJugador[] = data.planteles
-                            .filter(
-                              (pl) => pl.inscripcion_equipo_id === inscripcionId && pl.habilitado
-                            )
+                          const roster: PlantelJugador[] = sourceRoster
+                            .filter((pl) => pl.habilitado)
                             .sort(
                               (a, b) =>
                                 a.dorsal - b.dorsal ||
@@ -1368,11 +1407,13 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                               {renderTeamPointsEditor(
                                 resultModal.partido.local_id,
+                                resultModal.localRoster,
                                 'Local',
                                 resultModal.puntos_local
                               )}
                               {renderTeamPointsEditor(
                                 resultModal.partido.visitante_id,
+                                resultModal.visitanteRoster,
                                 'Visit.',
                                 resultModal.puntos_visitante
                               )}
@@ -1413,7 +1454,6 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
           partido={sheetPartido}
           data={data}
           viewerRole="admin"
-          jugadores={jugadores}
           onClose={() => setSheetPartido(null)}
         />
       )}
