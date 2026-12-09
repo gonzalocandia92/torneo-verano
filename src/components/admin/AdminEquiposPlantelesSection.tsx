@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Pencil, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Check, Pencil, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import type {
   InscripcionEquipo,
   InscripcionEstado,
@@ -38,6 +38,7 @@ const EMPTY_EQUIPO = {
   nombre_corto: '',
   color_primario: '#1D4ED8',
   escudo_url: '',
+  descripcion: '',
 };
 
 const EMPTY_ROSTER_FORM = {
@@ -79,6 +80,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
 
   // Roster DNI search & add form
   const [rosterForm, setRosterForm] = useState(EMPTY_ROSTER_FORM);
+  const [confirmQuotaOverride, setConfirmQuotaOverride] = useState(false);
   const [dniLookupStatus, setDniLookupStatus] = useState<
     'idle' | 'found' | 'not_found' | 'conflict'
   >('idle');
@@ -91,8 +93,18 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
 
   const equipoMap = useMemo(() => new Map(data.equipos.map((e) => [e.id, e])), [data.equipos]);
 
-  const activeTorneoId =
-    data.torneos.find((t) => t.id === selectedTorneoId)?.id ?? data.torneos[0]?.id ?? '';
+  const activeTorneo = useMemo(
+    () => data.torneos.find((t) => t.id === selectedTorneoId) ?? data.torneos[0] ?? null,
+    [data.torneos, selectedTorneoId]
+  );
+
+  const activeTorneoId = activeTorneo?.id ?? '';
+  const maxJugadoresPlantel =
+    activeTorneo?.max_jugadores_plantel !== null &&
+    activeTorneo?.max_jugadores_plantel !== undefined &&
+    activeTorneo.max_jugadores_plantel > 0
+      ? activeTorneo.max_jugadores_plantel
+      : null;
 
   const categorias = useMemo(
     () => data.categorias.filter((c) => c.torneo_id === activeTorneoId),
@@ -193,6 +205,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         nombre_corto: equipoForm.nombre_corto,
         color_primario: equipoForm.color_primario,
         escudo_url: equipoForm.escudo_url || null,
+        descripcion: equipoForm.descripcion.trim() || null,
       });
       await onRefresh();
       setEquipoForm(EMPTY_EQUIPO);
@@ -380,6 +393,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
       });
       await loadRosterForInscripcion(activeInscripcionId);
       setRosterForm(EMPTY_ROSTER_FORM);
+      setConfirmQuotaOverride(false);
       setDniLookupStatus('idle');
       setDniLookupMessage('');
       notify(
@@ -586,6 +600,25 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                     className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
                   />
                 </div>
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <div className="flex items-center justify-between mb-1">
+                    <label htmlFor="eq-descripcion" className="block text-xs font-semibold text-slate-700">
+                      Descripción / reseña del equipo (opcional)
+                    </label>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {equipoForm.descripcion.length} / 300
+                    </span>
+                  </div>
+                  <textarea
+                    id="eq-descripcion"
+                    rows={2}
+                    maxLength={300}
+                    value={equipoForm.descripcion}
+                    onChange={(e) => setEquipoForm((p) => ({ ...p, descripcion: e.target.value }))}
+                    placeholder="Ej: Fundado en 1920 · Campeón de Verano 2026"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600 resize-none"
+                  />
+                </div>
               </div>
               <div className="flex justify-end gap-2">
                 <button
@@ -626,6 +659,9 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                       <div className="text-xs text-slate-500 font-mono">
                         {eq.nombre_corto} · {eq.color_primario}
                       </div>
+                      {eq.descripcion && (
+                        <p className="text-xs text-slate-500 truncate mt-0.5">{eq.descripcion}</p>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
@@ -638,6 +674,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                           nombre_corto: eq.nombre_corto,
                           color_primario: eq.color_primario,
                           escudo_url: eq.escudo_url ?? '',
+                          descripcion: eq.descripcion ?? '',
                         });
                         setShowEquipoForm(true);
                       }}
@@ -802,7 +839,10 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                           <div className="flex items-center justify-between gap-2">
                             <button
                               type="button"
-                              onClick={() => setSelectedInscripcionId(ins.id)}
+                              onClick={() => {
+                                setSelectedInscripcionId(ins.id);
+                                setConfirmQuotaOverride(false);
+                              }}
                               className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                             >
                               <TeamAvatar
@@ -898,8 +938,20 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                       })()}
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                      {activeRoster.length} jugadores ·{' '}
-                      <strong className="text-amber-700">{activeConfCount} CONF</strong> (control DNI único por categoría)
+                      {maxJugadoresPlantel ? (
+                        <strong
+                          className={
+                            activeRoster.length >= maxJugadoresPlantel
+                              ? 'text-amber-700'
+                              : 'text-slate-700'
+                          }
+                        >
+                          Jugadores: {activeRoster.length} / {maxJugadoresPlantel}
+                        </strong>
+                      ) : (
+                        <span>{activeRoster.length} jugadores</span>
+                      )}{' '}
+                      · <strong className="text-amber-700">{activeConfCount} CONF</strong> (control DNI único por categoría)
                     </p>
                   </div>
                 </div>
@@ -1065,6 +1117,35 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                         </div>
                       </div>
 
+                      {!rosterForm.isEdit &&
+                        maxJugadoresPlantel !== null &&
+                        activeRoster.length >= maxJugadoresPlantel && (
+                          <div
+                            role="alert"
+                            className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2"
+                          >
+                            <div className="flex items-start gap-2 text-xs font-semibold text-amber-900">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                              <span>
+                                Se alcanzó el cupo máximo del torneo ({activeRoster.length} /{' '}
+                                {maxJugadoresPlantel}). Como administrador podés agregar jugadores
+                                superando el cupo marcando la confirmación.
+                              </span>
+                            </div>
+                            <label className="inline-flex items-center gap-2 cursor-pointer pl-6">
+                              <input
+                                type="checkbox"
+                                checked={confirmQuotaOverride}
+                                onChange={(e) => setConfirmQuotaOverride(e.target.checked)}
+                                className="w-4 h-4 rounded accent-amber-600"
+                              />
+                              <span className="text-xs font-semibold text-amber-950">
+                                Confirmar alta superando el cupo máximo del torneo
+                              </span>
+                            </label>
+                          </div>
+                        )}
+
                       <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
                         <div className="flex flex-wrap items-center gap-5">
                           <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px]">
@@ -1097,7 +1178,14 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
 
                         <button
                           type="submit"
-                          disabled={saving || dniLookupStatus === 'conflict'}
+                          disabled={
+                            saving ||
+                            dniLookupStatus === 'conflict' ||
+                            (!rosterForm.isEdit &&
+                              maxJugadoresPlantel !== null &&
+                              activeRoster.length >= maxJugadoresPlantel &&
+                              !confirmQuotaOverride)
+                          }
                           className="px-5 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 min-h-[44px]"
                         >
                           {saving

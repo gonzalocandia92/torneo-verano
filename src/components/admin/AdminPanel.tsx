@@ -334,7 +334,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     Datos de Prueba (SEED_DATA)
                   </h2>
                   <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-                    Cargá en Firestore el <strong>Torneo de Verano 2027</strong> (Primera Masculino · Zona Única), los 4 equipos (Regatas, Hindú, Sarmiento y Villa San Martín), 9 jugadores por DNI con marcas <strong className="text-amber-700">CONF</strong>, los partidos regulares y cruces de Playoffs, y regenerá los documentos públicos. Operación idempotente.
+                    Cargá en Firestore el <strong>Torneo de Verano 2027</strong> (Torneo Masculino con Zona A y Zona B con triple empate + Torneo Femenino), 12 equipos con descripciones, 11 jugadores por DNI con marcas <strong className="text-amber-700">CONF</strong>, partidos regulares, próximos partidos, cruces de Copa de Oro y Copa de Plata, estadísticas completas de 6 columnas y documentos públicos. Operación idempotente.
                   </p>
                 </div>
                 <button

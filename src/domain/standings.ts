@@ -55,12 +55,23 @@ function applyMatchToStats(
   }
 }
 
+function compareByGeneralFallback(a: MutableStandingRow, b: MutableStandingRow): number {
+  if (b.dif !== a.dif) return b.dif - a.dif;
+  if (b.pf !== a.pf) return b.pf - a.pf;
+  return a.equipo_nombre.localeCompare(b.equipo_nombre, 'es');
+}
+
 /**
- * Resolves ties among teams sharing the exact same PTS, DIF, and PF by computing
- * a deterministic head-to-head mini-table over their mutual completed regular matches
- * (direct PTS desc -> direct DIF desc -> direct PF desc -> alphabetical team name asc).
+ * Recursive FIBA tie-breaker for a group of teams tied on general PTS (or within a subgroup):
+ * 1. Build a mini-table using ONLY regular-season matches played among teams in `tiedRows` (including W.O.).
+ * 2. Order by mini PTS DESC -> mini DIF DESC -> mini PF DESC.
+ * 3. Partition into subgroups sharing identical (mini PTS, mini DIF, mini PF).
+ * 4. If partitioned into >= 2 smaller subgroups, recursively apply this function to any subgroup of size >= 2
+ *    using a fresh mini-table of only that subgroup's mutual matches.
+ * 5. If the group cannot be split further (identical mini-table metrics or no mutual games played),
+ *    resolve deterministically by general DIF DESC -> general PF DESC -> alphabetical name ASC.
  */
-function resolveHeadToHeadGroup(
+function resolveFibaTiedGroup(
   tiedRows: MutableStandingRow[],
   computableMatches: Partido[],
   scoring: ScoringConfig
@@ -85,14 +96,52 @@ function resolveHeadToHeadGroup(
     stats.dif = stats.pf - stats.pc;
   }
 
-  return [...tiedRows].sort((a, b) => {
+  const orderedByMini = [...tiedRows].sort((a, b) => {
     const ma = miniById.get(a.inscripcion_id)!;
     const mb = miniById.get(b.inscripcion_id)!;
     if (mb.pts !== ma.pts) return mb.pts - ma.pts;
     if (mb.dif !== ma.dif) return mb.dif - ma.dif;
     if (mb.pf !== ma.pf) return mb.pf - ma.pf;
-    return a.equipo_nombre.localeCompare(b.equipo_nombre, 'es');
+    return compareByGeneralFallback(a, b);
   });
+
+  // Partition into subgroups with identical (mini.pts, mini.dif, mini.pf)
+  const subgroups: MutableStandingRow[][] = [];
+  let idx = 0;
+  while (idx < orderedByMini.length) {
+    const refMini = miniById.get(orderedByMini[idx].inscripcion_id)!;
+    let end = idx + 1;
+    while (end < orderedByMini.length) {
+      const currMini = miniById.get(orderedByMini[end].inscripcion_id)!;
+      if (
+        currMini.pts === refMini.pts &&
+        currMini.dif === refMini.dif &&
+        currMini.pf === refMini.pf
+      ) {
+        end += 1;
+      } else {
+        break;
+      }
+    }
+    subgroups.push(orderedByMini.slice(idx, end));
+    idx = end;
+  }
+
+  // Base case: mini-table could not split the group at all -> fallback to general DIF -> PF -> alphabetical
+  if (subgroups.length === 1) {
+    return [...tiedRows].sort(compareByGeneralFallback);
+  }
+
+  // Recursive step: re-apply FIBA mini-table independently to any remaining tied subgroup
+  const resolved: MutableStandingRow[] = [];
+  for (const subgroup of subgroups) {
+    if (subgroup.length <= 1) {
+      resolved.push(...subgroup);
+    } else {
+      resolved.push(...resolveFibaTiedGroup(subgroup, computableMatches, scoring));
+    }
+  }
+  return resolved;
 }
 
 export function calculateStandings(params: {
@@ -157,30 +206,22 @@ export function calculateStandings(params: {
     dif: row.pf - row.pc,
   }));
 
-  // Primary criteria per BUSINESS_RULES.md:
-  // 1) PTS desc, 2) DIF desc, 3) PF desc
+  // 1. Primary ordering: general PTS descending
   computed.sort((a, b) => {
     if (b.pts !== a.pts) return b.pts - a.pts;
-    if (b.dif !== a.dif) return b.dif - a.dif;
-    if (b.pf !== a.pf) return b.pf - a.pf;
-    return a.equipo_nombre.localeCompare(b.equipo_nombre, 'es');
+    return compareByGeneralFallback(a, b);
   });
 
-  // 4) Head-to-Head tie-breaker within groups tied on PTS, DIF, and PF
+  // 2. Group teams sharing identical general PTS and apply recursive FIBA tie-breaker
   const resolved: MutableStandingRow[] = [];
   let idx = 0;
   while (idx < computed.length) {
     let end = idx + 1;
-    while (
-      end < computed.length &&
-      computed[end].pts === computed[idx].pts &&
-      computed[end].dif === computed[idx].dif &&
-      computed[end].pf === computed[idx].pf
-    ) {
+    while (end < computed.length && computed[end].pts === computed[idx].pts) {
       end += 1;
     }
-    const group = computed.slice(idx, end);
-    resolved.push(...resolveHeadToHeadGroup(group, computableMatches, scoring));
+    const ptsGroup = computed.slice(idx, end);
+    resolved.push(...resolveFibaTiedGroup(ptsGroup, computableMatches, scoring));
     idx = end;
   }
 

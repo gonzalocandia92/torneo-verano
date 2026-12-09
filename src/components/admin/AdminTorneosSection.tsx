@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Check, X, Clock } from 'lucide-react';
-import type {
-  Categoria,
-  CategoriaFormato,
-  PublicTournamentSnapshot,
-  Torneo,
-  TorneoEstado,
-  Zona,
+import { Plus, Pencil, Trash2, Check, X, Clock, Palette, Lock, Trophy, RotateCcw } from 'lucide-react';
+import {
+  DEFAULT_TEMA_VISUAL,
+  type Categoria,
+  type CategoriaFormato,
+  type PublicTournamentSnapshot,
+  type Torneo,
+  type TorneoEstado,
+  type Zona,
 } from '../../domain/types';
 import {
   formatDeadlineDateTime,
@@ -15,6 +16,13 @@ import {
   slugify,
   toDatetimeLocalValue,
 } from '../../domain/validation';
+import { getContrastTextColor, resolveTemaVisual } from '../../domain/theme';
+import {
+  MAX_COPAS_PLAYOFF,
+  isValidCopaId,
+  isValidCopaNombre,
+  slugifyCopaId,
+} from '../../domain/playoffs';
 import {
   deleteCategoria,
   deleteTorneo,
@@ -42,6 +50,15 @@ const EMPTY_TORNEO = {
   pts_derrota: 1,
   pts_wo: 0,
   logo_url: '',
+  max_jugadores_plantel: '' as string,
+  color_primario: DEFAULT_TEMA_VISUAL.color_primario,
+  color_secundario: DEFAULT_TEMA_VISUAL.color_secundario,
+  color_acento: DEFAULT_TEMA_VISUAL.color_acento,
+  banner_url: '',
+};
+
+const DEFAULT_COPAS_PLAYOFF: Record<string, string> = {
+  oro: 'Copa de Oro',
 };
 
 export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, onRefresh }) => {
@@ -52,6 +69,8 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
 
   const [catNombre, setCatNombre] = useState('');
   const [catFormato, setCatFormato] = useState<CategoriaFormato>('zonas_y_playoffs');
+  const [catCopas, setCatCopas] = useState<Record<string, string>>(DEFAULT_COPAS_PLAYOFF);
+  const [newCopaNombre, setNewCopaNombre] = useState('');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
 
   const [zonaNombre, setZonaNombre] = useState('');
@@ -77,6 +96,17 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
     [data.zonas, activeCategoriaId]
   );
 
+  const lockedCopaIds = useMemo(() => {
+    const locked = new Set<string>();
+    if (!editingCatId) return locked;
+    for (const p of data.partidos) {
+      if (p.categoria_id === editingCatId && p.copa_id) {
+        locked.add(p.copa_id);
+      }
+    }
+    return locked;
+  }, [data.partidos, editingCatId]);
+
   const notify = (type: 'ok' | 'err', text: string) => setFeedback({ type, text });
 
   const openNewTorneo = () => {
@@ -86,6 +116,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   };
 
   const openEditTorneo = (t: Torneo) => {
+    const tema = resolveTemaVisual(t.tema_visual);
     setTorneoForm({
       id: t.id,
       nombre: t.nombre,
@@ -98,6 +129,14 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
       pts_derrota: t.pts_derrota,
       pts_wo: t.pts_wo,
       logo_url: t.logo_url ?? '',
+      max_jugadores_plantel:
+        t.max_jugadores_plantel !== null && t.max_jugadores_plantel > 0
+          ? String(t.max_jugadores_plantel)
+          : '',
+      color_primario: tema.color_primario,
+      color_secundario: tema.color_secundario,
+      color_acento: tema.color_acento,
+      banner_url: tema.banner_url ?? '',
     });
     setShowTorneoForm(true);
     setFeedback(null);
@@ -108,6 +147,8 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
     setSaving(true);
     setFeedback(null);
     try {
+      const trimmedMax = torneoForm.max_jugadores_plantel.trim();
+      const parsedMax = trimmedMax === '' ? null : Number(trimmedMax);
       const savedId = await saveTorneo(
         {
           id: torneoForm.id || undefined,
@@ -121,6 +162,13 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
           pts_derrota: Number(torneoForm.pts_derrota),
           pts_wo: Number(torneoForm.pts_wo),
           logo_url: torneoForm.logo_url || null,
+          max_jugadores_plantel: parsedMax,
+          tema_visual: {
+            color_primario: torneoForm.color_primario,
+            color_secundario: torneoForm.color_secundario,
+            color_acento: torneoForm.color_acento,
+            banner_url: torneoForm.banner_url.trim() || null,
+          },
         },
         data.torneos
       );
@@ -149,6 +197,47 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
     }
   };
 
+  const handleAddCopa = () => {
+    const cleanName = newCopaNombre.trim();
+    if (!isValidCopaNombre(cleanName)) {
+      notify('err', 'Ingresá un nombre de copa válido (entre 1 y 30 caracteres).');
+      return;
+    }
+    if (Object.keys(catCopas).length >= MAX_COPAS_PLAYOFF) {
+      notify('err', `Una categoría admite hasta ${MAX_COPAS_PLAYOFF} copas de playoff.`);
+      return;
+    }
+    const copaId = slugifyCopaId(cleanName);
+    if (!isValidCopaId(copaId)) {
+      notify('err', 'No se pudo generar un identificador válido para esa copa.');
+      return;
+    }
+    if (catCopas[copaId]) {
+      notify('err', `Ya existe una copa con el identificador "${copaId}".`);
+      return;
+    }
+    setCatCopas((prev) => ({ ...prev, [copaId]: cleanName }));
+    setNewCopaNombre('');
+    setFeedback(null);
+  };
+
+  const handleRemoveCopa = (copaId: string) => {
+    if (lockedCopaIds.has(copaId)) return;
+    setCatCopas((prev) => {
+      const next = { ...prev };
+      delete next[copaId];
+      return next;
+    });
+  };
+
+  const resetCategoriaForm = () => {
+    setEditingCatId(null);
+    setCatNombre('');
+    setCatFormato('zonas_y_playoffs');
+    setCatCopas(DEFAULT_COPAS_PLAYOFF);
+    setNewCopaNombre('');
+  };
+
   const handleSaveCategoria = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTorneoId) return;
@@ -160,11 +249,11 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
         torneo_id: activeTorneoId,
         nombre: catNombre,
         formato: catFormato,
+        copas_playoff: catFormato === 'zonas_y_playoffs' ? catCopas : {},
       });
       await onRefresh();
       setSelectedCategoriaId(savedId);
-      setCatNombre('');
-      setEditingCatId(null);
+      resetCategoriaForm();
       notify('ok', editingCatId ? 'Categoría actualizada.' : 'Categoría creada.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'No se pudo guardar la categoría.');
@@ -177,6 +266,8 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
     setEditingCatId(c.id);
     setCatNombre(c.nombre);
     setCatFormato(c.formato);
+    setCatCopas({ ...(c.copas_playoff ?? {}) });
+    setNewCopaNombre('');
   };
 
   const handleDeleteCategoria = async (id: string) => {
@@ -484,6 +575,200 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
             </div>
           </div>
 
+          {/* Configuración y apariencia (Fase 2.2) */}
+          <div className="pt-4 border-t border-slate-100 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Palette className="w-4 h-4 text-orange-600" />
+                Configuración y apariencia
+              </h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setTorneoForm((p) => ({
+                    ...p,
+                    color_primario: DEFAULT_TEMA_VISUAL.color_primario,
+                    color_secundario: DEFAULT_TEMA_VISUAL.color_secundario,
+                    color_acento: DEFAULT_TEMA_VISUAL.color_acento,
+                  }))
+                }
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-900"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Restaurar colores
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label
+                  htmlFor="torneo-max-plantel"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Cupo máximo de jugadores por plantel
+                </label>
+                <input
+                  id="torneo-max-plantel"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={torneoForm.max_jugadores_plantel}
+                  onChange={(e) =>
+                    setTorneoForm((p) => ({ ...p, max_jugadores_plantel: e.target.value }))
+                  }
+                  placeholder="Sin límite (vacío o 0)"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Dejá vacío o en 0 para permitir planteles sin tope.
+                </p>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="torneo-banner-url"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  URL Banner de portada (opcional)
+                </label>
+                <input
+                  id="torneo-banner-url"
+                  type="url"
+                  maxLength={500}
+                  value={torneoForm.banner_url}
+                  onChange={(e) => setTorneoForm((p) => ({ ...p, banner_url: e.target.value }))}
+                  placeholder="https://... (imagen horizontal recomendada 16:5)"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="torneo-color-primario"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Color primario (encabezado y activos)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="torneo-color-primario"
+                    type="color"
+                    value={torneoForm.color_primario}
+                    onChange={(e) =>
+                      setTorneoForm((p) => ({ ...p, color_primario: e.target.value.toUpperCase() }))
+                    }
+                    className="w-12 h-11 rounded-xl border border-slate-200 p-1 bg-white cursor-pointer"
+                  />
+                  <input
+                    type="text"
+                    value={torneoForm.color_primario}
+                    onChange={(e) =>
+                      setTorneoForm((p) => ({ ...p, color_primario: e.target.value }))
+                    }
+                    aria-label="Hex color primario"
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm uppercase"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="torneo-color-secundario"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Color secundario (tablas y encabezados)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="torneo-color-secundario"
+                    type="color"
+                    value={torneoForm.color_secundario}
+                    onChange={(e) =>
+                      setTorneoForm((p) => ({
+                        ...p,
+                        color_secundario: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="w-12 h-11 rounded-xl border border-slate-200 p-1 bg-white cursor-pointer"
+                  />
+                  <input
+                    type="text"
+                    value={torneoForm.color_secundario}
+                    onChange={(e) =>
+                      setTorneoForm((p) => ({ ...p, color_secundario: e.target.value }))
+                    }
+                    aria-label="Hex color secundario"
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm uppercase"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="torneo-color-acento"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Color acento (Copa de Oro y destaques)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="torneo-color-acento"
+                    type="color"
+                    value={torneoForm.color_acento}
+                    onChange={(e) =>
+                      setTorneoForm((p) => ({ ...p, color_acento: e.target.value.toUpperCase() }))
+                    }
+                    className="w-12 h-11 rounded-xl border border-slate-200 p-1 bg-white cursor-pointer"
+                  />
+                  <input
+                    type="text"
+                    value={torneoForm.color_acento}
+                    onChange={(e) =>
+                      setTorneoForm((p) => ({ ...p, color_acento: e.target.value }))
+                    }
+                    aria-label="Hex color acento"
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm uppercase"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live Contrast Preview */}
+            <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50">
+              <div
+                className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-bold"
+                style={{
+                  backgroundColor: torneoForm.color_primario,
+                  color: getContrastTextColor(torneoForm.color_primario),
+                }}
+              >
+                <span className="truncate">
+                  Vista previa · {torneoForm.nombre.trim() || 'Torneo'}
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0"
+                  style={{
+                    backgroundColor: torneoForm.color_acento,
+                    color: getContrastTextColor(torneoForm.color_acento),
+                  }}
+                >
+                  Copa de Oro
+                </span>
+              </div>
+              <div
+                className="px-4 py-1.5 text-[11px] font-semibold flex items-center justify-between"
+                style={{
+                  backgroundColor: torneoForm.color_secundario,
+                  color: getContrastTextColor(torneoForm.color_secundario),
+                }}
+              >
+                <span>Encabezado de Tabla de Posiciones</span>
+                <span className="font-mono opacity-90">Contraste WCAG AA automático</span>
+              </div>
+            </div>
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
@@ -538,9 +823,32 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                         <div className="font-semibold text-sm text-slate-900 truncate">
                           {t.nombre}
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                          {TORNEO_ESTADO_LABEL[t.estado]} · {t.pts_victoria}-{t.pts_derrota}-{t.pts_wo} ·{' '}
-                          <span className="font-mono">{t.slug}</span>
+                        <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {TORNEO_ESTADO_LABEL[t.estado]} · {t.pts_victoria}-{t.pts_derrota}-{t.pts_wo} ·{' '}
+                            <span className="font-mono">{t.slug}</span>
+                          </span>
+                          {t.max_jugadores_plantel ? (
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              · Cupo {t.max_jugadores_plantel}
+                            </span>
+                          ) : null}
+                          <span
+                            className="inline-flex items-center gap-0.5 ml-0.5"
+                            aria-label="Colores del torneo"
+                          >
+                            {[
+                              resolveTemaVisual(t.tema_visual).color_primario,
+                              resolveTemaVisual(t.tema_visual).color_secundario,
+                              resolveTemaVisual(t.tema_visual).color_acento,
+                            ].map((hex, i) => (
+                              <span
+                                key={i}
+                                className="w-2.5 h-2.5 rounded-full border border-slate-300/80"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </span>
                         </div>
                         {t.fecha_limite_lista && (
                           <div
@@ -625,7 +933,17 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                 <div className="flex gap-2">
                   <select
                     value={catFormato}
-                    onChange={(e) => setCatFormato(e.target.value as CategoriaFormato)}
+                    onChange={(e) => {
+                      const nextFmt = e.target.value as CategoriaFormato;
+                      setCatFormato(nextFmt);
+                      if (
+                        nextFmt === 'zonas_y_playoffs' &&
+                        !editingCatId &&
+                        Object.keys(catCopas).length === 0
+                      ) {
+                        setCatCopas(DEFAULT_COPAS_PLAYOFF);
+                      }
+                    }}
                     aria-label="Formato de la categoría"
                     className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-orange-600"
                   >
@@ -642,16 +960,97 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                   {editingCatId && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingCatId(null);
-                        setCatNombre('');
-                      }}
+                      onClick={resetCategoriaForm}
+                      aria-label="Cancelar edición de categoría"
                       className="px-2.5 py-2 rounded-xl border border-slate-200 text-xs text-slate-600"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   )}
                 </div>
+
+                {/* Copas de Playoff Editor */}
+                {catFormato === 'zonas_y_playoffs' && (
+                  <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                      <span className="inline-flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                        Copas de Playoff
+                      </span>
+                      <span className="tabular-nums text-slate-400">
+                        {Object.keys(catCopas).length} / {MAX_COPAS_PLAYOFF}
+                      </span>
+                    </div>
+
+                    {Object.entries(catCopas).length > 0 && (
+                      <ul className="space-y-1.5">
+                        {Object.entries(catCopas).map(([copaId, copaNombre]) => {
+                          const isLocked = lockedCopaIds.has(copaId);
+                          return (
+                            <li
+                              key={copaId}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs"
+                            >
+                              <div className="min-w-0 flex items-center gap-1.5">
+                                <span className="font-semibold text-slate-800 truncate">
+                                  {copaNombre}
+                                </span>
+                                <span className="font-mono text-[10px] text-slate-400">
+                                  ({copaId})
+                                </span>
+                              </div>
+                              {isLocked ? (
+                                <span
+                                  title="No se puede eliminar porque ya tiene cruces de playoff cargados"
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400 shrink-0"
+                                >
+                                  <Lock className="w-3 h-3" />
+                                  Con cruces
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCopa(copaId)}
+                                  aria-label={`Quitar ${copaNombre}`}
+                                  className="p-1 text-slate-400 hover:text-red-600 rounded"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+
+                    {Object.keys(catCopas).length < MAX_COPAS_PLAYOFF && (
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={30}
+                          value={newCopaNombre}
+                          onChange={(e) => setNewCopaNombre(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCopa();
+                            }
+                          }}
+                          placeholder="Ej: Copa de Plata"
+                          aria-label="Nombre de nueva copa de playoff"
+                          className="flex-1 min-h-[36px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-orange-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCopa}
+                          className="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-semibold min-h-[36px] whitespace-nowrap"
+                        >
+                          + Copa
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </form>
 
               {categorias.length === 0 ? (
@@ -663,6 +1062,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                   {categorias.map((c) => {
                     const selected = c.id === activeCategoriaId;
                     const delKey = `cat:${c.id}`;
+                    const copasList = Object.values(c.copas_playoff ?? {});
                     return (
                       <li
                         key={c.id}
@@ -682,6 +1082,18 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                                 ? 'Zonas y Playoffs'
                                 : 'Todos contra todos'}
                             </div>
+                            {copasList.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {copasList.map((copaName) => (
+                                  <span
+                                    key={copaName}
+                                    className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800"
+                                  >
+                                    {copaName}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </button>
                           <div className="flex items-center gap-1 shrink-0">
                             <button

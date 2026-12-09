@@ -15,6 +15,7 @@ import type {
   Torneo,
   Zona,
 } from './types';
+import { resolveTemaVisual } from './theme';
 
 export function toPublicTorneoSummary(torneo: Torneo): PublicTorneoSummary {
   return {
@@ -43,6 +44,7 @@ export function buildPublicEquiposMap(equipos: Equipo[]): Record<string, Equipo>
       nombre_corto: e.nombre_corto,
       escudo_url: e.escudo_url ?? null,
       color_primario: e.color_primario,
+      descripcion: e.descripcion ?? null,
     };
   }
   return map;
@@ -59,7 +61,10 @@ export function buildPublicTorneoPayload(params: {
   const categorias: Record<string, Categoria> = {};
   for (const c of params.categorias) {
     if (c.torneo_id === params.torneo.id) {
-      categorias[c.id] = { ...c };
+      categorias[c.id] = {
+        ...c,
+        copas_playoff: { ...(c.copas_playoff ?? {}) },
+      };
       catIds.add(c.id);
     }
   }
@@ -81,12 +86,19 @@ export function buildPublicTorneoPayload(params: {
   const partidos: Record<string, Partido> = {};
   for (const p of params.partidos) {
     if (catIds.has(p.categoria_id)) {
-      partidos[p.id] = { ...p };
+      partidos[p.id] = {
+        ...p,
+        copa_id: p.copa_id ?? null,
+      };
     }
   }
 
   return {
-    torneo: { ...params.torneo },
+    torneo: {
+      ...params.torneo,
+      max_jugadores_plantel: params.torneo.max_jugadores_plantel ?? null,
+      tema_visual: resolveTemaVisual(params.torneo.tema_visual),
+    },
     categorias,
     zonas,
     inscripciones,
@@ -116,7 +128,12 @@ export function buildPublicStatsPayload(params: {
       nombre_completo: pl?.nombre_completo ?? 'Jugador',
       dorsal: pl?.dorsal ?? null,
       equipo_id: stat.equipo_id,
-      puntos: stat.puntos,
+      puntos: stat.puntos ?? 0,
+      rebotes: stat.rebotes ?? 0,
+      asistencias: stat.asistencias ?? 0,
+      robos: stat.robos ?? 0,
+      tapones: stat.tapones ?? 0,
+      valoracion: stat.valoracion ?? 0,
     });
     partidos[stat.partido_id] = list;
   }
@@ -156,9 +173,13 @@ export function publicDocsToSnapshot(params: {
     : [];
 
   const equipos = params.equiposDoc
-    ? Object.values(params.equiposDoc.equipos).sort((a, b) =>
-        a.nombre.localeCompare(b.nombre, 'es')
-      )
+    ? Object.values(params.equiposDoc.equipos)
+        .map((e) => ({
+          ...e,
+          escudo_url: e.escudo_url ?? null,
+          descripcion: e.descripcion ?? null,
+        }))
+        .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
     : [];
 
   const torneos: Torneo[] = [];
@@ -172,11 +193,25 @@ export function publicDocsToSnapshot(params: {
   ];
 
   for (const doc of params.torneoDocs) {
-    torneos.push(doc.torneo);
-    categorias.push(...Object.values(doc.categorias));
+    torneos.push({
+      ...doc.torneo,
+      max_jugadores_plantel: doc.torneo.max_jugadores_plantel ?? null,
+      tema_visual: resolveTemaVisual(doc.torneo.tema_visual),
+    });
+    categorias.push(
+      ...Object.values(doc.categorias).map((c) => ({
+        ...c,
+        copas_playoff: { ...(c.copas_playoff ?? {}) },
+      }))
+    );
     zonas.push(...Object.values(doc.zonas));
     inscripciones.push(...Object.values(doc.inscripciones));
-    partidos.push(...Object.values(doc.partidos));
+    partidos.push(
+      ...Object.values(doc.partidos).map((p) => ({
+        ...p,
+        copa_id: p.copa_id ?? null,
+      }))
+    );
     timestamps.push(doc.actualizado_en);
   }
 
@@ -208,14 +243,23 @@ export function mergeTorneoDocIntoSnapshot(
     prev.categorias.filter((c) => c.torneo_id === torneoId).map((c) => c.id)
   );
 
+  const normalizedTorneo: Torneo = {
+    ...torneoDoc.torneo,
+    max_jugadores_plantel: torneoDoc.torneo.max_jugadores_plantel ?? null,
+    tema_visual: resolveTemaVisual(torneoDoc.torneo.tema_visual),
+  };
+
   const torneos = [
     ...prev.torneos.filter((t) => t.id !== torneoId),
-    torneoDoc.torneo,
+    normalizedTorneo,
   ].sort((a, b) => b.fecha_inicio.localeCompare(a.fecha_inicio));
 
   const categorias = [
     ...prev.categorias.filter((c) => c.torneo_id !== torneoId),
-    ...Object.values(torneoDoc.categorias),
+    ...Object.values(torneoDoc.categorias).map((c) => ({
+      ...c,
+      copas_playoff: { ...(c.copas_playoff ?? {}) },
+    })),
   ];
 
   const zonas = [
@@ -230,7 +274,10 @@ export function mergeTorneoDocIntoSnapshot(
 
   const partidos = [
     ...prev.partidos.filter((p) => !oldCatIds.has(p.categoria_id)),
-    ...Object.values(torneoDoc.partidos),
+    ...Object.values(torneoDoc.partidos).map((p) => ({
+      ...p,
+      copa_id: p.copa_id ?? null,
+    })),
   ];
 
   return {

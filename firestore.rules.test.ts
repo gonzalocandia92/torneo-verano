@@ -98,35 +98,59 @@ test('Composite key uniqueness and safe HTTP(S) URLs are enforced', () => {
   assert.ok(rulesSource.includes("plantelId == (data.categoria_id + '__' + data.jugador_id)"));
   assert.ok(
     rulesSource.includes(
-      "partidoId == ('playoff__' + data.categoria_id + '__' + data.fase + '__' + string(data.orden_llave))"
+      "'playoff__' + data.categoria_id + '__' + data.copa_id + '__' + data.fase + '__' + string(data.orden_llave)"
     )
   );
   assert.ok(rulesSource.includes("matches('^https?://.+')"));
 });
 
-test('Playoff matches enforce valid orden_llave bounds and immutable fase/orden_llave on update', () => {
+test('Playoff matches enforce valid copa_id in category, orden_llave bounds, and immutable fase/copa_id/orden_llave on update', () => {
   assert.ok(rulesSource.includes('function isValidPlayoffSlot(data, partidoId)'));
+  assert.ok(rulesSource.includes('function hasValidPlayoffCopa(data)'));
   assert.ok(rulesSource.includes('incoming().fase == existing().fase'));
+  assert.ok(rulesSource.includes("incoming().get('copa_id', null) == existing().get('copa_id', null)"));
   assert.ok(rulesSource.includes("incoming().get('orden_llave', null) == existing().get('orden_llave', null)"));
 });
 
-test('estadisticas_partido is publicly readable, Admin-only write, non-PII, and enforces points range and composite ID', () => {
+test('estadisticas_partido is publicly readable, Admin-only write, non-PII, and enforces all 6 basketball stats ranges including negative valoracion', () => {
   const validator =
     rulesSource.match(/function isValidEstadisticaPartido\(data, statId\)\s*\{[\s\S]*?\n    \}/)?.[0] ?? '';
-  assert.ok(validator.includes("hasOnly(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])"));
+  assert.ok(validator.includes("'puntos', 'rebotes', 'asistencias', 'robos', 'tapones', 'valoracion'"));
   assert.ok(validator.includes('isValidJugadorId(data.jugador_id)'));
   assert.ok(validator.includes("statId == (data.partido_id + '__' + data.jugador_id)"));
   assert.ok(validator.includes('data.puntos is int && data.puntos >= 0 && data.puntos <= 200'));
+  assert.ok(validator.includes('data.rebotes is int && data.rebotes >= 0 && data.rebotes <= 100'));
+  assert.ok(validator.includes('data.valoracion is int && data.valoracion >= -50 && data.valoracion <= 200'));
   assert.equal(validator.includes('dni'), false);
 
   const matchBlock =
     rulesSource.match(/match \/estadisticas_partido\/\{statId\}[\s\S]*?\n    \}/)?.[0] ?? '';
   assert.ok(matchBlock.includes('allow list: if true;'));
   assert.ok(matchBlock.includes('isValidEstadisticaPartido(incoming(), statId) && isAdmin()'));
-  assert.ok(matchBlock.includes("affectedKeys().hasOnly(['puntos'])"));
+  assert.ok(matchBlock.includes("'puntos', 'rebotes', 'asistencias', 'robos', 'tapones', 'valoracion'"));
 });
 
-test('public_snapshots and public_stats allow public get, deny list, restrict writes/deletes to Admin, enforce map size caps, and block reserved tournament IDs', () => {
+test('Phase 2.2 tournament theme, quota, category playoff cups, and delegate team profile atomic _equipos consistency are enforced', () => {
+  assert.ok(rulesSource.includes('function isValidTemaVisual(tema)'));
+  assert.ok(rulesSource.includes("isOptionalIntRange(data, 'max_jugadores_plantel', 0, 100)"));
+  assert.ok(rulesSource.includes('data.copas_playoff is map && data.copas_playoff.size() <= 4'));
+  assert.ok(rulesSource.includes("isOptionalString(data, 'descripcion', 300)"));
+
+  const equiposBlock =
+    rulesSource.match(/match \/equipos\/\{equipoId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(equiposBlock.includes('isActiveDelegate()'));
+  assert.ok(equiposBlock.includes('equipoId == myEquipoId()'));
+  assert.ok(equiposBlock.includes('incoming().color_primario == existing().color_primario'));
+  assert.ok(equiposBlock.includes("'nombre', 'nombre_corto', 'escudo_url', 'descripcion'"));
+
+  const delegateSnapHelper =
+    rulesSource.match(/function isValidDelegatePublicEquiposUpdate\(equipoId\)\s*\{[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(delegateSnapHelper.includes('equipoId in existing().equipos'));
+  assert.ok(delegateSnapHelper.includes('incoming().equipos.diff(existing().equipos).affectedKeys().hasOnly([equipoId])'));
+  assert.ok(delegateSnapHelper.includes('getAfter(/databases/$(database)/documents/equipos/$(equipoId)).data'));
+});
+
+test('public_snapshots and public_stats allow public get, deny list, enforce map size caps, and block reserved tournament IDs', () => {
   assert.ok(rulesSource.includes("return id in ['_index', '_equipos'];"));
   assert.ok(rulesSource.includes('!isReservedPublicSnapshotId(torneoId)'));
 
@@ -137,6 +161,7 @@ test('public_snapshots and public_stats allow public get, deny list, restrict wr
   assert.ok(snapBlock.includes('isValidPublicIndex(incoming())'));
   assert.ok(snapBlock.includes('isValidPublicEquipos(incoming())'));
   assert.ok(snapBlock.includes('isValidPublicTorneoSnapshot(incoming())'));
+  assert.ok(snapBlock.includes('isValidDelegatePublicEquiposUpdate(myEquipoId())'));
   assert.ok(snapBlock.includes('allow delete: if isVerified() && isValidId(docId) && isAdmin();'));
 
   const statsBlock =
@@ -155,5 +180,6 @@ test('public_snapshots and public_stats allow public get, deny list, restrict wr
   assert.ok(rulesSource.includes('data.partidos.size() <= 800'));
   assert.ok(rulesSource.includes('data.partidos.size() <= 400'));
 });
+
 
 

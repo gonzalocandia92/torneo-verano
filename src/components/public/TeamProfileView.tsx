@@ -16,6 +16,7 @@ import { MatchCard } from './MatchCard';
 
 interface TeamProfileViewProps {
   torneo: Torneo;
+  copasPlayoff?: Record<string, string>;
   inscripcionId: string;
   inscripciones: InscripcionEquipo[];
   equipos: Equipo[];
@@ -28,10 +29,12 @@ interface TeamProfileViewProps {
   refreshVersion: number;
   onBack: () => void;
   onSelectTeam: (inscripcionId: string) => void;
+  onOpenMatchDetail: (partido: Partido) => void;
 }
 
 export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   torneo,
+  copasPlayoff,
   inscripcionId,
   inscripciones,
   equipos,
@@ -44,6 +47,7 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
   refreshVersion,
   onBack,
   onSelectTeam,
+  onOpenMatchDetail,
 }) => {
   const [loadingRoster, setLoadingRoster] = useState(false);
   const [rosterError, setRosterError] = useState<string | null>(null);
@@ -224,13 +228,22 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
               </div>
               <div className="text-center">
                 <div className="text-[11px] font-semibold text-slate-400 uppercase">PTS</div>
-                <div className="font-display text-2xl font-bold text-orange-600 tabular-nums">
+                <div
+                  className="font-display text-2xl font-bold tabular-nums"
+                  style={{ color: 'var(--color-primario)' }}
+                >
                   {standing.pts}
                 </div>
               </div>
             </div>
           )}
         </div>
+
+        {equipo.descripcion && (
+          <p className="text-sm text-slate-600 leading-relaxed mt-4 pt-3 border-t border-slate-100 max-w-3xl">
+            {equipo.descripcion}
+          </p>
+        )}
       </div>
 
       {/* Main Content Split on Desktop: Roster + Matches */}
@@ -316,7 +329,9 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
                     partido={p}
                     inscripcionMap={inscripcionMap}
                     equipoMap={equipoMap}
+                    copasPlayoff={copasPlayoff}
                     onSelectTeam={onSelectTeam}
+                    onOpenMatchDetail={onOpenMatchDetail}
                     highlightInscripcionId={inscripcionId}
                   />
                 ))}
@@ -336,7 +351,9 @@ export const TeamProfileView: React.FC<TeamProfileViewProps> = ({
                     partido={p}
                     inscripcionMap={inscripcionMap}
                     equipoMap={equipoMap}
+                    copasPlayoff={copasPlayoff}
                     onSelectTeam={onSelectTeam}
+                    onOpenMatchDetail={onOpenMatchDetail}
                     highlightInscripcionId={inscripcionId}
                   />
                 ))}

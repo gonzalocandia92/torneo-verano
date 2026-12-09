@@ -17,6 +17,30 @@ export type PartidoEstado =
   | 'wo_visitante';
 export type UsuarioRol = 'admin' | 'delegado' | 'planillero';
 
+export type LeaderStatKey =
+  | 'puntos'
+  | 'rebotes'
+  | 'asistencias'
+  | 'robos'
+  | 'tapones'
+  | 'valoracion';
+
+export type LeaderMode = 'total' | 'promedio';
+
+export interface TemaVisual {
+  color_primario: string;
+  color_secundario: string;
+  color_acento: string;
+  banner_url: string | null;
+}
+
+export const DEFAULT_TEMA_VISUAL: TemaVisual = {
+  color_primario: '#DC2626',
+  color_secundario: '#1D4ED8',
+  color_acento: '#EAB308',
+  banner_url: null,
+};
+
 export interface ParcialesPartido {
   local: number[];
   visitante: number[];
@@ -34,6 +58,8 @@ export interface Torneo {
   pts_derrota: number;
   pts_wo: number;
   logo_url: string | null;
+  max_jugadores_plantel: number | null;
+  tema_visual: TemaVisual;
 }
 
 export interface Categoria {
@@ -41,6 +67,7 @@ export interface Categoria {
   torneo_id: string;
   nombre: string;
   formato: CategoriaFormato;
+  copas_playoff: Record<string, string>;
 }
 
 export interface Zona {
@@ -55,6 +82,7 @@ export interface Equipo {
   nombre_corto: string;
   escudo_url: string | null;
   color_primario: string;
+  descripcion: string | null;
 }
 
 export interface Jugador {
@@ -109,6 +137,7 @@ export interface Partido {
   categoria_id: string;
   zona_id: string | null;
   fase: PartidoFase;
+  copa_id: string | null;
   numero_fecha: number;
   orden_llave: number | null;
   local_id: string; // inscripciones_equipos.id
@@ -167,9 +196,14 @@ export interface EstadisticaPartido {
   jugador_id: string; // Opaque non-PII ID (`jug_<20-hex>`)
   equipo_id: string;
   puntos: number;
+  rebotes: number;
+  asistencias: number;
+  robos: number;
+  tapones: number;
+  valoracion: number;
 }
 
-export interface ScorerRow {
+export interface LeaderRow {
   posicion: number;
   jugador_id: string;
   nombre_completo: string;
@@ -183,8 +217,16 @@ export interface ScorerRow {
   equipo_escudo_url: string | null;
   pj: number;
   puntos: number;
+  rebotes: number;
+  asistencias: number;
+  robos: number;
+  tapones: number;
+  valoracion: number;
+  total: number;
   promedio: number;
 }
+
+export type ScorerRow = LeaderRow;
 
 export interface PublicTorneoSummary {
   id: string;
@@ -219,6 +261,11 @@ export interface PublicStatLine {
   dorsal: number | null;
   equipo_id: string;
   puntos: number;
+  rebotes: number;
+  asistencias: number;
+  robos: number;
+  tapones: number;
+  valoracion: number;
 }
 
 export interface PublicStatsDoc {
@@ -238,5 +285,3 @@ export interface PublicTournamentSnapshot {
   partidos: Partido[];
   actualizado_en?: string | null;
 }
-
-

@@ -47,6 +47,11 @@ service cloud.firestore {
       return slug is string && slug.size() >= 2 && slug.size() <= 80 && slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$');
     }
 
+    function isValidCopaId(copaId) {
+      return copaId is string && copaId.size() >= 1 && copaId.size() <= 20
+        && copaId.matches('^[a-z0-9]+(-[a-z0-9]+)*$');
+    }
+
     function isValidDate(d) {
       return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
@@ -69,12 +74,28 @@ service cloud.firestore {
       );
     }
 
+    function isOptionalBannerUrl(data, key, maxLen) {
+      return !(key in data) || data[key] == null || data[key] == '' || (
+        data[key] is string && data[key].size() <= maxLen && data[key].matches('^https?://.+')
+      );
+    }
+
     function isOptionalId(data, key) {
       return !(key in data) || data[key] == null || isValidId(data[key]);
     }
 
     function isOptionalIntRange(data, key, minVal, maxVal) {
       return !(key in data) || data[key] == null || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidTemaVisual(tema) {
+      return tema is map
+        && tema.keys().hasAll(['color_primario', 'color_secundario', 'color_acento'])
+        && tema.keys().hasOnly(['color_primario', 'color_secundario', 'color_acento', 'banner_url'])
+        && isValidHexColor(tema.color_primario)
+        && isValidHexColor(tema.color_secundario)
+        && isValidHexColor(tema.color_acento)
+        && isOptionalBannerUrl(tema, 'banner_url', 500);
     }
 
     // Bootstrap allowlist ONLY for controlled one-time creation of the first admin profile.
@@ -157,7 +178,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'nombre', 'slug', 'fecha_inicio', 'fecha_fin', 'fecha_limite_lista',
-          'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url'
+          'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url',
+          'max_jugadores_plantel', 'tema_visual'
         ])
         && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 120
         && isValidSlug(data.slug)
@@ -168,15 +190,18 @@ service cloud.firestore {
         && data.pts_victoria is int && data.pts_victoria >= 0 && data.pts_victoria <= 10
         && data.pts_derrota is int && data.pts_derrota >= 0 && data.pts_derrota <= 10
         && data.pts_wo is int && data.pts_wo >= 0 && data.pts_wo <= 10
-        && isOptionalHttpUrl(data, 'logo_url', 500);
+        && isOptionalHttpUrl(data, 'logo_url', 500)
+        && isOptionalIntRange(data, 'max_jugadores_plantel', 0, 100)
+        && (!('tema_visual' in data) || data.tema_visual == null || isValidTemaVisual(data.tema_visual));
     }
 
     function isValidCategoria(data) {
       return data.keys().hasAll(['torneo_id', 'nombre', 'formato'])
-        && data.keys().hasOnly(['torneo_id', 'nombre', 'formato'])
+        && data.keys().hasOnly(['torneo_id', 'nombre', 'formato', 'copas_playoff'])
         && isValidId(data.torneo_id)
         && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 80
-        && data.formato in ['todos_contra_todos', 'zonas_y_playoffs'];
+        && data.formato in ['todos_contra_todos', 'zonas_y_playoffs']
+        && (!('copas_playoff' in data) || (data.copas_playoff is map && data.copas_playoff.size() <= 4));
     }
 
     function isValidZona(data) {
@@ -188,11 +213,12 @@ service cloud.firestore {
 
     function isValidEquipo(data) {
       return data.keys().hasAll(['nombre', 'nombre_corto', 'color_primario'])
-        && data.keys().hasOnly(['nombre', 'nombre_corto', 'escudo_url', 'color_primario'])
+        && data.keys().hasOnly(['nombre', 'nombre_corto', 'escudo_url', 'color_primario', 'descripcion'])
         && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 100
         && data.nombre_corto is string && data.nombre_corto.size() >= 2 && data.nombre_corto.size() <= 10
         && isOptionalHttpUrl(data, 'escudo_url', 500)
-        && isValidHexColor(data.color_primario);
+        && isValidHexColor(data.color_primario)
+        && isOptionalString(data, 'descripcion', 300);
     }
 
     function isValidJugador(data) {
@@ -294,14 +320,17 @@ service cloud.firestore {
       return fase in ['octavos', 'cuartos', 'semis', 'tercer_puesto', 'final'];
     }
 
-    // Enforces UNIQUE(categoria_id, fase, orden_llave) for playoff matches via deterministic ID
-    // and valid per-round slot bounds, while keeping regular matches free of orden_llave.
+    // Enforces UNIQUE(categoria_id, copa_id, fase, orden_llave) for playoff matches via deterministic ID
+    // and valid per-round slot bounds, while keeping regular matches free of copa_id and orden_llave.
     function isValidPlayoffSlot(data, partidoId) {
       return (
         data.fase == 'regular'
+        && (!('copa_id' in data) || data.copa_id == null)
         && (!('orden_llave' in data) || data.orden_llave == null)
       ) || (
         isPlayoffFase(data.fase)
+        && 'copa_id' in data
+        && isValidCopaId(data.copa_id)
         && data.orden_llave is int
         && (
           (data.fase == 'octavos' && data.orden_llave >= 1 && data.orden_llave <= 8)
@@ -310,7 +339,19 @@ service cloud.firestore {
           || (data.fase == 'tercer_puesto' && data.orden_llave == 1)
           || (data.fase == 'final' && data.orden_llave == 1)
         )
-        && partidoId == ('playoff__' + data.categoria_id + '__' + data.fase + '__' + string(data.orden_llave))
+        && partidoId == (
+          'playoff__' + data.categoria_id + '__' + data.copa_id + '__' + data.fase + '__' + string(data.orden_llave)
+        )
+      );
+    }
+
+    // Verifies that playoff matches reference a copa_id declared in the category's copas_playoff map.
+    function hasValidPlayoffCopa(data) {
+      return data.fase == 'regular' || (
+        existsAfter(/databases/$(database)/documents/categorias/$(data.categoria_id))
+        && 'copas_playoff' in getAfter(/databases/$(database)/documents/categorias/$(data.categoria_id)).data
+        && getAfter(/databases/$(database)/documents/categorias/$(data.categoria_id)).data.copas_playoff is map
+        && data.copa_id in getAfter(/databases/$(database)/documents/categorias/$(data.categoria_id)).data.copas_playoff
       );
     }
 
@@ -320,7 +361,7 @@ service cloud.firestore {
           'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado'
         ])
         && data.keys().hasOnly([
-          'categoria_id', 'zona_id', 'fase', 'numero_fecha', 'orden_llave',
+          'categoria_id', 'zona_id', 'fase', 'copa_id', 'numero_fecha', 'orden_llave',
           'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado',
           'puntos_local', 'puntos_visitante', 'parciales_json',
           'cuarto_actual', 'faltas_equipo_local', 'faltas_equipo_visitante',
@@ -349,17 +390,28 @@ service cloud.firestore {
         && isValidPartidoScoreState(data);
     }
 
-    // Public match scoring stats: strictly non-PII (no DNI/personal data),
-    // deterministic ID partido_id__jugador_id, integer points in [0, 200].
+    // Public match boxscore stats: strictly non-PII (no DNI/personal data),
+    // deterministic ID partido_id__jugador_id, full 6 basketball stats with negative valoracion allowed.
     function isValidEstadisticaPartido(data, statId) {
-      return data.keys().hasAll(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])
-        && data.keys().hasOnly(['partido_id', 'categoria_id', 'jugador_id', 'equipo_id', 'puntos'])
+      return data.keys().hasAll([
+          'partido_id', 'categoria_id', 'jugador_id', 'equipo_id',
+          'puntos', 'rebotes', 'asistencias', 'robos', 'tapones', 'valoracion'
+        ])
+        && data.keys().hasOnly([
+          'partido_id', 'categoria_id', 'jugador_id', 'equipo_id',
+          'puntos', 'rebotes', 'asistencias', 'robos', 'tapones', 'valoracion'
+        ])
         && isValidId(data.partido_id)
         && isValidId(data.categoria_id)
         && isValidJugadorId(data.jugador_id)
         && isValidId(data.equipo_id)
         && statId == (data.partido_id + '__' + data.jugador_id)
-        && data.puntos is int && data.puntos >= 0 && data.puntos <= 200;
+        && data.puntos is int && data.puntos >= 0 && data.puntos <= 200
+        && data.rebotes is int && data.rebotes >= 0 && data.rebotes <= 100
+        && data.asistencias is int && data.asistencias >= 0 && data.asistencias <= 100
+        && data.robos is int && data.robos >= 0 && data.robos <= 100
+        && data.tapones is int && data.tapones >= 0 && data.tapones <= 100
+        && data.valoracion is int && data.valoracion >= -50 && data.valoracion <= 200;
     }
 
     function isValidPerfilUsuario(data) {
@@ -402,6 +454,31 @@ service cloud.firestore {
         && data.actualizado_en is timestamp;
     }
 
+    // Validates that an active delegate updating public_snapshots/_equipos modifies ONLY
+    // their own existing team entry, keeps color_primario & id immutable, and publishes
+    // the exact values committed to equipos/{myEquipoId()} in the same atomic batch.
+    function isValidDelegatePublicEquiposUpdate(equipoId) {
+      return incoming().diff(existing()).affectedKeys().hasAll(['equipos', 'actualizado_en'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['equipos', 'actualizado_en'])
+        && equipoId in existing().equipos
+        && equipoId in incoming().equipos
+        && incoming().equipos.diff(existing().equipos).affectedKeys().hasOnly([equipoId])
+        && incoming().equipos.diff(existing().equipos).affectedKeys().size() == 1
+        && incoming().equipos[equipoId] is map
+        && incoming().equipos[equipoId].keys().hasAll(['id', 'nombre', 'nombre_corto', 'color_primario'])
+        && incoming().equipos[equipoId].keys().hasOnly([
+          'id', 'nombre', 'nombre_corto', 'escudo_url', 'color_primario', 'descripcion'
+        ])
+        && incoming().equipos[equipoId].id == equipoId
+        && incoming().equipos[equipoId].color_primario == existing().equipos[equipoId].color_primario
+        && existsAfter(/databases/$(database)/documents/equipos/$(equipoId))
+        && incoming().equipos[equipoId].nombre == getAfter(/databases/$(database)/documents/equipos/$(equipoId)).data.nombre
+        && incoming().equipos[equipoId].nombre_corto == getAfter(/databases/$(database)/documents/equipos/$(equipoId)).data.nombre_corto
+        && incoming().equipos[equipoId].color_primario == getAfter(/databases/$(database)/documents/equipos/$(equipoId)).data.color_primario
+        && incoming().equipos[equipoId].get('escudo_url', null) == getAfter(/databases/$(database)/documents/equipos/$(equipoId)).data.get('escudo_url', null)
+        && incoming().equipos[equipoId].get('descripcion', null) == getAfter(/databases/$(database)/documents/equipos/$(equipoId)).data.get('descripcion', null);
+    }
+
     function isValidPublicTorneoSnapshot(data) {
       return data.keys().hasAll([
           'torneo', 'categorias', 'zonas', 'inscripciones', 'partidos', 'actualizado_en'
@@ -411,6 +488,11 @@ service cloud.firestore {
         ])
         && data.torneo is map
         && data.torneo.size() <= 20
+        && data.torneo.keys().hasOnly([
+          'id', 'nombre', 'slug', 'fecha_inicio', 'fecha_fin', 'fecha_limite_lista',
+          'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url',
+          'max_jugadores_plantel', 'tema_visual'
+        ])
         && data.categorias is map && data.categorias.size() <= 50
         && data.zonas is map && data.zonas.size() <= 200
         && data.inscripciones is map && data.inscripciones.size() <= 300
@@ -436,7 +518,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Precomputed Public Snapshot & Stats Collections (Public get, No list, Admin write)
+    // Precomputed Public Snapshot & Stats Collections (Public get, No list)
     // -------------------------------------------------------------------------
     match /public_snapshots/{docId} {
       allow get: if isValidId(docId);
@@ -448,23 +530,33 @@ service cloud.firestore {
       ) && isAdmin();
       allow update: if isVerified() && isValidId(docId) && (
         (
-          docId == '_index'
-          && isValidPublicIndex(incoming())
-          && incoming().diff(existing()).affectedKeys().hasOnly(['torneos', 'actualizado_en'])
+          isAdmin() && (
+            (
+              docId == '_index'
+              && isValidPublicIndex(incoming())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['torneos', 'actualizado_en'])
+            )
+            || (
+              docId == '_equipos'
+              && isValidPublicEquipos(incoming())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['equipos', 'actualizado_en'])
+            )
+            || (
+              !isReservedPublicSnapshotId(docId)
+              && isValidPublicTorneoSnapshot(incoming())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'torneo', 'categorias', 'zonas', 'inscripciones', 'partidos', 'actualizado_en'
+              ])
+            )
+          )
         )
         || (
           docId == '_equipos'
           && isValidPublicEquipos(incoming())
-          && incoming().diff(existing()).affectedKeys().hasOnly(['equipos', 'actualizado_en'])
+          && isActiveDelegate()
+          && isValidDelegatePublicEquiposUpdate(myEquipoId())
         )
-        || (
-          !isReservedPublicSnapshotId(docId)
-          && isValidPublicTorneoSnapshot(incoming())
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'torneo', 'categorias', 'zonas', 'inscripciones', 'partidos', 'actualizado_en'
-          ])
-        )
-      ) && isAdmin();
+      );
       allow delete: if isVerified() && isValidId(docId) && isAdmin();
     }
 
@@ -492,7 +584,8 @@ service cloud.firestore {
         && !isReservedPublicSnapshotId(torneoId) && isValidTorneo(incoming()) && isAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'nombre', 'slug', 'fecha_inicio', 'fecha_fin', 'fecha_limite_lista',
-          'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url'
+          'estado', 'pts_victoria', 'pts_derrota', 'pts_wo', 'logo_url',
+          'max_jugadores_plantel', 'tema_visual'
         ]);
       allow delete: if isVerified() && isValidId(torneoId) && isAdmin();
     }
@@ -505,7 +598,7 @@ service cloud.firestore {
             || existsAfter(/databases/$(database)/documents/torneos/$(incoming().torneo_id)));
       allow update: if isVerified() && isValidId(categoriaId) && isValidCategoria(incoming()) && isAdmin()
         && incoming().torneo_id == existing().torneo_id
-        && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'formato']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'formato', 'copas_playoff']);
       allow delete: if isVerified() && isValidId(categoriaId) && isAdmin();
     }
 
@@ -525,10 +618,22 @@ service cloud.firestore {
       allow get: if isValidId(equipoId);
       allow list: if true;
       allow create: if isVerified() && isValidId(equipoId) && isValidEquipo(incoming()) && isAdmin();
-      allow update: if isVerified() && isValidId(equipoId) && isValidEquipo(incoming()) && isAdmin()
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'nombre', 'nombre_corto', 'escudo_url', 'color_primario'
-        ]);
+      allow update: if isVerified() && isValidId(equipoId) && isValidEquipo(incoming()) && (
+        (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'nombre', 'nombre_corto', 'escudo_url', 'color_primario', 'descripcion'
+          ])
+        )
+        || (
+          isActiveDelegate()
+          && equipoId == myEquipoId()
+          && incoming().color_primario == existing().color_primario
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'nombre', 'nombre_corto', 'escudo_url', 'descripcion'
+          ])
+        )
+      );
       allow delete: if isVerified() && isValidId(equipoId) && isAdmin();
     }
 
@@ -611,6 +716,7 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(partidoId) && isValidPartido(incoming(), partidoId) && isAdmin()
         && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
             || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
+        && hasValidPlayoffCopa(incoming())
         && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id))
             || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id)))
         && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().visitante_id))
@@ -618,6 +724,7 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(partidoId) && isValidPartido(incoming(), partidoId) && isAdmin()
         && incoming().categoria_id == existing().categoria_id
         && incoming().fase == existing().fase
+        && incoming().get('copa_id', null) == existing().get('copa_id', null)
         && incoming().get('orden_llave', null) == existing().get('orden_llave', null)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'zona_id', 'numero_fecha',
@@ -646,7 +753,9 @@ service cloud.firestore {
         && incoming().categoria_id == existing().categoria_id
         && incoming().jugador_id == existing().jugador_id
         && incoming().equipo_id == existing().equipo_id
-        && incoming().diff(existing()).affectedKeys().hasOnly(['puntos']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'puntos', 'rebotes', 'asistencias', 'robos', 'tapones', 'valoracion'
+        ]);
       allow delete: if isVerified() && isValidId(statId) && isAdmin();
     }
 

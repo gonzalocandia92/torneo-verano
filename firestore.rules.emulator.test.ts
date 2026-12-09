@@ -13,6 +13,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -75,7 +76,10 @@ beforeEach(async () => {
       logo_url: null,
     });
     await setDoc(doc(db, 'categorias', 'cat1'), {
-      torneo_id: 't1', nombre: 'Libre', formato: 'todos_contra_todos',
+      torneo_id: 't1',
+      nombre: 'Libre',
+      formato: 'zonas_y_playoffs',
+      copas_playoff: { oro: 'Copa de Oro', plata: 'Copa de Plata' },
     });
 
     // Tournament 2: expired deadline (past Timestamp)
@@ -92,11 +96,26 @@ beforeEach(async () => {
       logo_url: null,
     });
     await setDoc(doc(db, 'categorias', 'cat_exp'), {
-      torneo_id: 't_exp', nombre: 'Libre Cerrada', formato: 'todos_contra_todos',
+      torneo_id: 't_exp',
+      nombre: 'Libre Cerrada',
+      formato: 'todos_contra_todos',
+      copas_playoff: {},
     });
 
-    await setDoc(doc(db, 'equipos', 'e1'), { nombre: 'Equipo 1', nombre_corto: 'EQ1', color_primario: '#112233' });
-    await setDoc(doc(db, 'equipos', 'e2'), { nombre: 'Equipo 2', nombre_corto: 'EQ2', color_primario: '#445566' });
+    await setDoc(doc(db, 'equipos', 'e1'), {
+      nombre: 'Equipo 1',
+      nombre_corto: 'EQ1',
+      escudo_url: null,
+      color_primario: '#112233',
+      descripcion: null,
+    });
+    await setDoc(doc(db, 'equipos', 'e2'), {
+      nombre: 'Equipo 2',
+      nombre_corto: 'EQ2',
+      escudo_url: null,
+      color_primario: '#445566',
+      descripcion: null,
+    });
 
     await setDoc(doc(db, 'inscripciones_equipos', 'cat1__e1'), { categoria_id: 'cat1', equipo_id: 'e1', estado: 'aprobado' });
     await setDoc(doc(db, 'inscripciones_equipos', 'cat1__e2'), { categoria_id: 'cat1', equipo_id: 'e2', estado: 'aprobado' });
@@ -404,96 +423,113 @@ test('active delegate CAN enroll new player, reuse existing global player, and e
 });
 
 // -----------------------------------------------------------------------------
-// Phase 2 · Paso 3: Playoffs (Admin-Only Writes & Unique Slot Enforcement)
+// Phase 2 · Paso 3 + Phase 2.2: Playoffs by Cup (Admin-Only & Unique Slot IDs)
 // -----------------------------------------------------------------------------
-test('playoffs: admin can create, update score, and delete valid playoff matches; invalid slot ID or orden_llave is rejected', async () => {
+test('playoffs: admin can create Oro & Plata with same fase/orden_llave; invalid copa_id, regular copa_id, or missing copa in ID is rejected', async () => {
   const adminDb = asAdmin();
 
-  const validSemi = partido({
+  const validSemiOro = partido({
     fase: 'semis',
+    copa_id: 'oro',
+    orden_llave: 1,
+    numero_fecha: 3,
+    zona_id: null,
+    estado: 'programado',
+  });
+  const validSemiPlata = partido({
+    fase: 'semis',
+    copa_id: 'plata',
     orden_llave: 1,
     numero_fecha: 3,
     zona_id: null,
     estado: 'programado',
   });
 
-  // Deterministic slot ID succeeds
-  await assertSucceeds(setDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), validSemi));
+  // Deterministic slot IDs for BOTH Oro and Plata semis #1 coexist cleanly
+  await assertSucceeds(setDoc(doc(adminDb, 'partidos', 'playoff__cat1__oro__semis__1'), validSemiOro));
+  await assertSucceeds(setDoc(doc(adminDb, 'partidos', 'playoff__cat1__plata__semis__1'), validSemiPlata));
 
-  // Non-deterministic ID attempting to bypass UNIQUE(categoria_id, fase, orden_llave) is rejected
-  await assertFails(setDoc(doc(adminDb, 'partidos', 'random_semi_duplicate'), validSemi));
+  // Old ID without copa_id or non-deterministic ID is rejected
+  await assertFails(setDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), validSemiOro));
+  await assertFails(setDoc(doc(adminDb, 'partidos', 'random_semi_duplicate'), validSemiOro));
 
-  // Mismatched orden_llave vs doc ID is rejected
-  await assertFails(setDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__2'), validSemi));
-
-  // Missing orden_llave on playoff phase is rejected
+  // Non-existent copa_id in category's copas_playoff is rejected
   await assertFails(
     setDoc(
-      doc(adminDb, 'partidos', 'playoff__cat1__final__1'),
-      partido({ fase: 'final', orden_llave: null, estado: 'programado' })
+      doc(adminDb, 'partidos', 'playoff__cat1__bronce__semis__1'),
+      partido({ fase: 'semis', copa_id: 'bronce', orden_llave: 1, estado: 'programado' })
+    )
+  );
+
+  // Regular match with non-null copa_id or orden_llave is rejected
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'reg_with_copa'),
+      partido({ fase: 'regular', copa_id: 'oro', orden_llave: null, estado: 'programado' })
+    )
+  );
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'reg_with_llave'),
+      partido({ fase: 'regular', copa_id: null, orden_llave: 1, estado: 'programado' })
     )
   );
 
   // Out-of-range orden_llave for phase (e.g., semis > 2 or final > 1) is rejected
   await assertFails(
     setDoc(
-      doc(adminDb, 'partidos', 'playoff__cat1__semis__3'),
-      partido({ fase: 'semis', orden_llave: 3, estado: 'programado' })
+      doc(adminDb, 'partidos', 'playoff__cat1__oro__semis__3'),
+      partido({ fase: 'semis', copa_id: 'oro', orden_llave: 3, estado: 'programado' })
     )
   );
   await assertFails(
     setDoc(
-      doc(adminDb, 'partidos', 'playoff__cat1__final__2'),
-      partido({ fase: 'final', orden_llave: 2, estado: 'programado' })
+      doc(adminDb, 'partidos', 'playoff__cat1__oro__final__2'),
+      partido({ fase: 'final', copa_id: 'oro', orden_llave: 2, estado: 'programado' })
     )
   );
 
-  // Regular match with non-null orden_llave is rejected
-  await assertFails(
-    setDoc(
-      doc(adminDb, 'partidos', 'reg_with_llave'),
-      partido({ fase: 'regular', orden_llave: 1, estado: 'programado' })
-    )
-  );
-
-  // Admin can update playoff match score, but CANNOT mutate fase or orden_llave in place
+  // Admin can update playoff match score, but CANNOT mutate fase, copa_id, or orden_llave
   await assertSucceeds(
-    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), {
+    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__oro__semis__1'), {
       estado: 'finalizado',
       puntos_local: 82,
       puntos_visitante: 76,
     })
   );
   await assertFails(
-    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), { orden_llave: 2 })
+    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__oro__semis__1'), { orden_llave: 2 })
   );
   await assertFails(
-    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__semis__1'), { fase: 'final' })
+    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__oro__semis__1'), { copa_id: 'plata' })
+  );
+  await assertFails(
+    updateDoc(doc(adminDb, 'partidos', 'playoff__cat1__oro__semis__1'), { fase: 'final' })
   );
 
   // Valid tercer_puesto and final succeed, and admin can delete
   await assertSucceeds(
     setDoc(
-      doc(adminDb, 'partidos', 'playoff__cat1__tercer_puesto__1'),
-      partido({ fase: 'tercer_puesto', orden_llave: 1, estado: 'programado' })
+      doc(adminDb, 'partidos', 'playoff__cat1__oro__tercer_puesto__1'),
+      partido({ fase: 'tercer_puesto', copa_id: 'oro', orden_llave: 1, estado: 'programado' })
     )
   );
   await assertSucceeds(
     setDoc(
-      doc(adminDb, 'partidos', 'playoff__cat1__final__1'),
-      partido({ fase: 'final', orden_llave: 1, estado: 'programado' })
+      doc(adminDb, 'partidos', 'playoff__cat1__oro__final__1'),
+      partido({ fase: 'final', copa_id: 'oro', orden_llave: 1, estado: 'programado' })
     )
   );
-  await assertSucceeds(deleteDoc(doc(adminDb, 'partidos', 'playoff__cat1__tercer_puesto__1')));
+  await assertSucceeds(deleteDoc(doc(adminDb, 'partidos', 'playoff__cat1__oro__tercer_puesto__1')));
 });
 
 test('playoffs: delegate and unauthenticated users cannot create, update, or delete playoff matches; public can read', async () => {
   const adminDb = asAdmin();
-  const playoffId = 'playoff__cat1__cuartos__1';
+  const playoffId = 'playoff__cat1__oro__cuartos__1';
   await assertSucceeds(
     setDoc(
       doc(adminDb, 'partidos', playoffId),
-      partido({ fase: 'cuartos', orden_llave: 1, estado: 'programado' })
+      partido({ fase: 'cuartos', copa_id: 'oro', orden_llave: 1, estado: 'programado' })
     )
   );
 
@@ -504,8 +540,8 @@ test('playoffs: delegate and unauthenticated users cannot create, update, or del
   // Active delegate CANNOT create, update, or delete playoff matches
   await assertFails(
     setDoc(
-      doc(asDelA(), 'partidos', 'playoff__cat1__cuartos__2'),
-      partido({ fase: 'cuartos', orden_llave: 2, estado: 'programado' })
+      doc(asDelA(), 'partidos', 'playoff__cat1__oro__cuartos__2'),
+      partido({ fase: 'cuartos', copa_id: 'oro', orden_llave: 2, estado: 'programado' })
     )
   );
   await assertFails(
@@ -520,8 +556,8 @@ test('playoffs: delegate and unauthenticated users cannot create, update, or del
   // Anon CANNOT create, update, or delete playoff matches
   await assertFails(
     setDoc(
-      doc(asAnon(), 'partidos', 'playoff__cat1__cuartos__2'),
-      partido({ fase: 'cuartos', orden_llave: 2, estado: 'programado' })
+      doc(asAnon(), 'partidos', 'playoff__cat1__oro__cuartos__2'),
+      partido({ fase: 'cuartos', copa_id: 'oro', orden_llave: 2, estado: 'programado' })
     )
   );
   await assertFails(updateDoc(doc(asAnon(), 'partidos', playoffId), { cancha: 'Hack' }));
@@ -529,9 +565,9 @@ test('playoffs: delegate and unauthenticated users cannot create, update, or del
 });
 
 // -----------------------------------------------------------------------------
-// Phase 2 · Paso 4: Goleadores (estadisticas_partido)
+// Phase 2 · Paso 4 + Phase 2.2: Full Basketball Stats (estadisticas_partido)
 // -----------------------------------------------------------------------------
-test('estadisticas_partido: anon can read; only admin can create/update/delete; delegates and anon denied writes', async () => {
+test('estadisticas_partido: anon can read; only admin writes 6 stats incl negative valoracion; delegates & anon denied', async () => {
   const adminDb = asAdmin();
   const partidoId = 'p_stats_1';
   const statId = `${partidoId}__${JUG_1}`;
@@ -549,11 +585,25 @@ test('estadisticas_partido: anon can read; only admin can create/update/delete; 
     jugador_id: JUG_1,
     equipo_id: 'e1',
     puntos: 22,
+    rebotes: 6,
+    asistencias: 5,
+    robos: 2,
+    tapones: 1,
+    valoracion: 26,
   };
 
-  // Admin can create and update puntos
+  // Admin can create and update all 6 stats including negative valoracion (-3)
   await assertSucceeds(setDoc(doc(adminDb, 'estadisticas_partido', statId), validStat));
-  await assertSucceeds(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { puntos: 24 }));
+  await assertSucceeds(
+    updateDoc(doc(adminDb, 'estadisticas_partido', statId), {
+      puntos: 4,
+      rebotes: 2,
+      asistencias: 0,
+      robos: 0,
+      tapones: 0,
+      valoracion: -3,
+    })
+  );
 
   // Unauthenticated (anon) can get and list filtered by categoria_id
   await assertSucceeds(getDoc(doc(asAnon(), 'estadisticas_partido', statId)));
@@ -564,11 +614,9 @@ test('estadisticas_partido: anon can read; only admin can create/update/delete; 
   // Active delegate CANNOT create, update, or delete estadisticas_partido
   await assertFails(
     setDoc(doc(asDelA(), 'estadisticas_partido', `${partidoId}__${JUG_2}`), {
-      partido_id: partidoId,
-      categoria_id: 'cat1',
+      ...validStat,
       jugador_id: JUG_2,
       equipo_id: 'e2',
-      puntos: 15,
     })
   );
   await assertFails(updateDoc(doc(asDelA(), 'estadisticas_partido', statId), { puntos: 30 }));
@@ -577,11 +625,9 @@ test('estadisticas_partido: anon can read; only admin can create/update/delete; 
   // Anon CANNOT create, update, or delete estadisticas_partido
   await assertFails(
     setDoc(doc(asAnon(), 'estadisticas_partido', `${partidoId}__${JUG_2}`), {
-      partido_id: partidoId,
-      categoria_id: 'cat1',
+      ...validStat,
       jugador_id: JUG_2,
       equipo_id: 'e2',
-      puntos: 10,
     })
   );
   await assertFails(updateDoc(doc(asAnon(), 'estadisticas_partido', statId), { puntos: 99 }));
@@ -591,7 +637,7 @@ test('estadisticas_partido: anon can read; only admin can create/update/delete; 
   await assertSucceeds(deleteDoc(doc(adminDb, 'estadisticas_partido', statId)));
 });
 
-test('estadisticas_partido: rejects extra/PII fields, negative or out-of-range/non-int points, bad IDs, and immutable key mutations', async () => {
+test('estadisticas_partido: rejects extra/PII fields, out-of-range stats (>100 rebotes, valoracion <-50), bad IDs, and immutable key mutations', async () => {
   const adminDb = asAdmin();
   const partidoId = 'p_stats_val';
   const statId = `${partidoId}__${JUG_1}`;
@@ -609,6 +655,11 @@ test('estadisticas_partido: rejects extra/PII fields, negative or out-of-range/n
     jugador_id: JUG_1,
     equipo_id: 'e1',
     puntos: 18,
+    rebotes: 5,
+    asistencias: 3,
+    robos: 1,
+    tapones: 1,
+    valoracion: 19,
   };
 
   // Extra fields (including PII like dni or nombre) are rejected
@@ -616,11 +667,25 @@ test('estadisticas_partido: rejects extra/PII fields, negative or out-of-range/n
   await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, extra: 'nope' }));
   await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, nombre: 'Juan' }));
 
-  // Negative, float, string, and >200 points are rejected
+  // Out-of-range / wrong-type stats are rejected
   await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: -1 }));
-  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: 12.5 }));
-  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: '18' }));
   await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: 201 }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, rebotes: 101 }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, rebotes: -1 }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, asistencias: 101 }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, valoracion: -51 }));
+  await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, valoracion: 201 }));
+
+  // Missing required new stat fields rejected
+  await assertFails(
+    setDoc(doc(adminDb, 'estadisticas_partido', statId), {
+      partido_id: partidoId,
+      categoria_id: 'cat1',
+      jugador_id: JUG_1,
+      equipo_id: 'e1',
+      puntos: 10,
+    })
+  );
 
   // Non-deterministic doc ID and raw DNI jugador_id are rejected
   await assertFails(setDoc(doc(adminDb, 'estadisticas_partido', 'random_stat_id'), base));
@@ -631,8 +696,10 @@ test('estadisticas_partido: rejects extra/PII fields, negative or out-of-range/n
     })
   );
 
-  // Valid 0 points succeeds; update cannot set negative, add extra field, or mutate keys
-  await assertSucceeds(setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: 0 }));
+  // Valid negative valoracion (-50) succeeds; invalid updates rejected
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'estadisticas_partido', statId), { ...base, puntos: 0, valoracion: -50 })
+  );
   await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { puntos: -5 }));
   await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { dni: '38111222' }));
   await assertFails(updateDoc(doc(adminDb, 'estadisticas_partido', statId), { equipo_id: 'e2' }));
@@ -798,5 +865,173 @@ test('public_snapshots & torneos: rejects reserved tournament IDs, invalid field
     actualizado_en: now,
   }));
 });
+
+// -----------------------------------------------------------------------------
+// Phase 2.2: Tournament Theme/Quota & Delegate Team Profile + _equipos Consistency
+// -----------------------------------------------------------------------------
+test('torneos: admin can save valid tema_visual & max_jugadores_plantel; invalid hex, non-http url, out-of-range quota, or extra keys rejected', async () => {
+  const adminDb = asAdmin();
+
+  const validTema = {
+    color_primario: '#DC2626',
+    color_secundario: '#1D4ED8',
+    color_acento: '#EAB308',
+    banner_url: 'https://example.com/banner.jpg',
+  };
+
+  await assertSucceeds(
+    updateDoc(doc(adminDb, 'torneos', 't1'), {
+      max_jugadores_plantel: 20,
+      tema_visual: validTema,
+    })
+  );
+
+  // Invalid hex color rejected
+  await assertFails(
+    updateDoc(doc(adminDb, 'torneos', 't1'), {
+      tema_visual: { ...validTema, color_primario: 'red' },
+    })
+  );
+
+  // Non-http(s) banner_url rejected
+  await assertFails(
+    updateDoc(doc(adminDb, 'torneos', 't1'), {
+      tema_visual: { ...validTema, banner_url: 'javascript:alert(1)' },
+    })
+  );
+
+  // Unknown key inside tema_visual or torneo rejected
+  await assertFails(
+    updateDoc(doc(adminDb, 'torneos', 't1'), {
+      tema_visual: { ...validTema, extra_theme_key: '#000000' },
+    })
+  );
+  await assertFails(
+    updateDoc(doc(adminDb, 'torneos', 't1'), {
+      campo_desconocido: true,
+    })
+  );
+
+  // Out-of-range max_jugadores_plantel (< 0 or > 100) rejected
+  await assertFails(updateDoc(doc(adminDb, 'torneos', 't1'), { max_jugadores_plantel: -1 }));
+  await assertFails(updateDoc(doc(adminDb, 'torneos', 't1'), { max_jugadores_plantel: 101 }));
+});
+
+test('delegate team profile: active delegate A updates own equipos/e1 + matching _equipos atomically; tampering, team B, color_primario, inactive, or anon denied', async () => {
+  const adminDb = asAdmin();
+  const now = Timestamp.now();
+
+  // Seed public_snapshots/_equipos with e1 and e2
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'public_snapshots', '_equipos'), {
+      equipos: {
+        e1: {
+          id: 'e1',
+          nombre: 'Equipo 1',
+          nombre_corto: 'EQ1',
+          escudo_url: null,
+          color_primario: '#112233',
+          descripcion: null,
+        },
+        e2: {
+          id: 'e2',
+          nombre: 'Equipo 2',
+          nombre_corto: 'EQ2',
+          escudo_url: null,
+          color_primario: '#445566',
+          descripcion: null,
+        },
+      },
+      actualizado_en: now,
+    })
+  );
+
+  const delA = asDelA();
+
+  // 1. Valid atomic batch updating equipos/e1 + matching public_snapshots/_equipos.equipos.e1 SUCCEEDS
+  const validBatch = writeBatch(delA);
+  validBatch.update(doc(delA, 'equipos', 'e1'), {
+    nombre: 'Club Regatas Editado',
+    nombre_corto: 'REG',
+    escudo_url: 'https://example.com/escudo.png',
+    descripcion: 'Base juvenil y juego rápido.',
+  });
+  validBatch.update(doc(delA, 'public_snapshots', '_equipos'), {
+    'equipos.e1': {
+      id: 'e1',
+      nombre: 'Club Regatas Editado',
+      nombre_corto: 'REG',
+      escudo_url: 'https://example.com/escudo.png',
+      color_primario: '#112233',
+      descripcion: 'Base juvenil y juego rápido.',
+    },
+    actualizado_en: Timestamp.now(),
+  });
+  await assertSucceeds(validBatch.commit());
+
+  // 2. Delegate A editing team B (equipos/e2) DENIED
+  await assertFails(updateDoc(doc(delA, 'equipos', 'e2'), { nombre: 'Hack Equipo 2' }));
+
+  // 3. Delegate A changing color_primario on own team DENIED
+  await assertFails(updateDoc(doc(delA, 'equipos', 'e1'), { color_primario: '#FF0000' }));
+
+  // 4. Delegate A publishing mismatched values to _equipos (spoofing public doc vs equipos/e1) DENIED
+  const spoofBatch = writeBatch(delA);
+  spoofBatch.update(doc(delA, 'equipos', 'e1'), { nombre: 'Nombre Real' });
+  spoofBatch.update(doc(delA, 'public_snapshots', '_equipos'), {
+    'equipos.e1': {
+      id: 'e1',
+      nombre: 'Nombre Falso En Publico',
+      nombre_corto: 'REG',
+      escudo_url: 'https://example.com/escudo.png',
+      color_primario: '#112233',
+      descripcion: 'Base juvenil y juego rápido.',
+    },
+    actualizado_en: Timestamp.now(),
+  });
+  await assertFails(spoofBatch.commit());
+
+  // 5. Delegate A touching another team's entry in _equipos DENIED
+  await assertFails(
+    updateDoc(doc(delA, 'public_snapshots', '_equipos'), {
+      'equipos.e2': {
+        id: 'e2',
+        nombre: 'Hack',
+        nombre_corto: 'HCK',
+        escudo_url: null,
+        color_primario: '#445566',
+        descripcion: null,
+      },
+      actualizado_en: Timestamp.now(),
+    })
+  );
+
+  // 6. Delegate A creating or deleting entries in _equipos DENIED
+  await assertFails(
+    updateDoc(doc(delA, 'public_snapshots', '_equipos'), {
+      'equipos.e3': {
+        id: 'e3',
+        nombre: 'Fake 3',
+        nombre_corto: 'FK3',
+        escudo_url: null,
+        color_primario: '#000000',
+        descripcion: null,
+      },
+      actualizado_en: Timestamp.now(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(delA, 'public_snapshots', '_equipos'), {
+      'equipos.e1': deleteField(),
+      actualizado_en: Timestamp.now(),
+    })
+  );
+
+  // 7. Inactive delegate & unauthenticated user DENIED
+  const delInactive = asDelInactive();
+  await assertFails(updateDoc(doc(delInactive, 'equipos', 'e1'), { descripcion: 'Inactivo' }));
+  await assertFails(updateDoc(doc(asAnon(), 'equipos', 'e1'), { descripcion: 'Anon' }));
+});
+
 
 

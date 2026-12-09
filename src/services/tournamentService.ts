@@ -25,26 +25,27 @@ import {
   readPublicCache,
   writePublicCache,
 } from '../lib/publicCache';
-import type {
-  Categoria,
-  Equipo,
-  EstadisticaPartido,
-  InscripcionEquipo,
-  InvitacionDelegado,
-  Jugador,
-  Partido,
-  PerfilUsuario,
-  PlantelJugador,
-  PlantelJugadorPrivado,
-  PublicEquiposDoc,
-  PublicIndexDoc,
-  PublicStatLine,
-  PublicStatsDoc,
-  PublicTorneoDoc,
-  PublicTorneoSummary,
-  PublicTournamentSnapshot,
-  Torneo,
-  Zona,
+import {
+  DEFAULT_TEMA_VISUAL,
+  type Categoria,
+  type Equipo,
+  type EstadisticaPartido,
+  type InscripcionEquipo,
+  type InvitacionDelegado,
+  type Jugador,
+  type Partido,
+  type PerfilUsuario,
+  type PlantelJugador,
+  type PlantelJugadorPrivado,
+  type PublicEquiposDoc,
+  type PublicIndexDoc,
+  type PublicStatLine,
+  type PublicStatsDoc,
+  type PublicTorneoDoc,
+  type PublicTorneoSummary,
+  type PublicTournamentSnapshot,
+  type Torneo,
+  type Zona,
 } from '../domain/types';
 import {
   deriveJugadorIdFromDni,
@@ -67,12 +68,16 @@ import {
 } from '../domain/validation';
 import { buildSeedDataset } from '../domain/seedData';
 import {
+  MAX_COPAS_PLAYOFF,
   PLAYOFF_FASE_CONFIG,
   isPlayoffFase,
+  isValidCopaId,
+  isValidCopaNombre,
   isValidOrdenLlave,
   makePlayoffPartidoId,
 } from '../domain/playoffs';
-import { isValidPlayerPoints, makeEstadisticaPartidoId } from '../domain/scorers';
+import { isValidPlayerStatLine, makeEstadisticaPartidoId } from '../domain/scorers';
+import { resolveTemaVisual } from '../domain/theme';
 import {
   buildPublicEquiposMap,
   buildPublicIndexMap,
@@ -134,21 +139,120 @@ function isNotFoundError(error: unknown): boolean {
   return code === 'not-found';
 }
 
-function deserializeTorneoDoc(raw: Record<string, unknown>): PublicTorneoDoc {
-  const rawTorneo = (raw.torneo ?? {}) as Omit<Torneo, 'fecha_limite_lista'> & {
+function normalizeTorneoRaw(
+  id: string,
+  raw: Record<string, unknown>
+): Torneo {
+  const base = raw as Omit<
+    Torneo,
+    'id' | 'fecha_limite_lista' | 'max_jugadores_plantel' | 'tema_visual'
+  > & {
     fecha_limite_lista?: unknown;
+    max_jugadores_plantel?: unknown;
+    tema_visual?: Partial<Torneo['tema_visual']> | null;
   };
-  const torneo: Torneo = {
-    ...rawTorneo,
-    fecha_limite_lista: timestampToIso(rawTorneo.fecha_limite_lista),
+  return {
+    ...base,
+    id,
+    fecha_limite_lista: timestampToIso(base.fecha_limite_lista),
+    max_jugadores_plantel:
+      typeof base.max_jugadores_plantel === 'number' && Number.isFinite(base.max_jugadores_plantel)
+        ? Math.trunc(base.max_jugadores_plantel)
+        : null,
+    tema_visual: resolveTemaVisual(base.tema_visual),
   };
+}
+
+function normalizeCategoriaRaw(id: string, raw: Record<string, unknown>): Categoria {
+  const base = raw as Omit<Categoria, 'id' | 'copas_playoff'> & {
+    copas_playoff?: Record<string, string>;
+  };
+  return {
+    ...base,
+    id,
+    copas_playoff:
+      base.copas_playoff && typeof base.copas_playoff === 'object' ? base.copas_playoff : {},
+  };
+}
+
+function normalizeEquipoRaw(id: string, raw: Record<string, unknown>): Equipo {
+  const base = raw as Omit<Equipo, 'id' | 'descripcion'> & {
+    descripcion?: unknown;
+  };
+  return {
+    ...base,
+    id,
+    descripcion: typeof base.descripcion === 'string' ? base.descripcion : null,
+  };
+}
+
+function normalizePartidoRaw(id: string, raw: Record<string, unknown>): Partido {
+  const base = raw as Omit<Partido, 'id' | 'copa_id'> & {
+    copa_id?: unknown;
+  };
+  return {
+    ...base,
+    id,
+    copa_id: typeof base.copa_id === 'string' && base.copa_id ? base.copa_id : null,
+  };
+}
+
+function normalizePublicStatLineRaw(raw: Partial<PublicStatLine>): PublicStatLine {
+  return {
+    jugador_id: raw.jugador_id ?? '',
+    nombre_completo: raw.nombre_completo ?? '',
+    dorsal: typeof raw.dorsal === 'number' ? raw.dorsal : 0,
+    equipo_id: raw.equipo_id ?? '',
+    puntos: typeof raw.puntos === 'number' ? raw.puntos : 0,
+    rebotes: typeof raw.rebotes === 'number' ? raw.rebotes : 0,
+    asistencias: typeof raw.asistencias === 'number' ? raw.asistencias : 0,
+    robos: typeof raw.robos === 'number' ? raw.robos : 0,
+    tapones: typeof raw.tapones === 'number' ? raw.tapones : 0,
+    valoracion: typeof raw.valoracion === 'number' ? raw.valoracion : 0,
+  };
+}
+
+function normalizeEstadisticaRaw(id: string, raw: Record<string, unknown>): EstadisticaPartido {
+  const base = raw as Partial<EstadisticaPartido>;
+  return {
+    id,
+    partido_id: base.partido_id ?? '',
+    categoria_id: base.categoria_id ?? '',
+    jugador_id: base.jugador_id ?? '',
+    equipo_id: base.equipo_id ?? '',
+    puntos: typeof base.puntos === 'number' ? base.puntos : 0,
+    rebotes: typeof base.rebotes === 'number' ? base.rebotes : 0,
+    asistencias: typeof base.asistencias === 'number' ? base.asistencias : 0,
+    robos: typeof base.robos === 'number' ? base.robos : 0,
+    tapones: typeof base.tapones === 'number' ? base.tapones : 0,
+    valoracion: typeof base.valoracion === 'number' ? base.valoracion : 0,
+  };
+}
+
+function deserializeTorneoDoc(raw: Record<string, unknown>, fallbackTorneoId?: string): PublicTorneoDoc {
+  const rawTorneo = (raw.torneo ?? {}) as Record<string, unknown>;
+  const torneoId =
+    typeof rawTorneo.id === 'string' && rawTorneo.id ? rawTorneo.id : fallbackTorneoId ?? '';
+  const torneo = normalizeTorneoRaw(torneoId, rawTorneo);
+
+  const rawCats = (raw.categorias as Record<string, Record<string, unknown>>) ?? {};
+  const categorias: Record<string, Categoria> = {};
+  for (const [cid, c] of Object.entries(rawCats)) {
+    categorias[cid] = normalizeCategoriaRaw(cid, c);
+  }
+
+  const rawPartidos = (raw.partidos as Record<string, Record<string, unknown>>) ?? {};
+  const partidos: Record<string, Partido> = {};
+  for (const [pid, p] of Object.entries(rawPartidos)) {
+    partidos[pid] = normalizePartidoRaw(pid, p);
+  }
 
   return {
     torneo,
-    categorias: (raw.categorias as Record<string, Categoria>) ?? {},
+    categorias,
     zonas: (raw.zonas as Record<string, Zona>) ?? {},
     inscripciones: (raw.inscripciones as Record<string, InscripcionEquipo>) ?? {},
-    partidos: (raw.partidos as Record<string, Partido>) ?? {},
+    partidos,
     actualizado_en: timestampToIso(raw.actualizado_en),
   };
 }
@@ -191,11 +295,15 @@ export async function fetchPublicEquipos(forceRefresh = false): Promise<PublicEq
     const snap = await getDoc(doc(db, 'public_snapshots', '_equipos'));
     if (!snap.exists()) return null;
     const raw = snap.data() as {
-      equipos?: Record<string, Equipo>;
+      equipos?: Record<string, Record<string, unknown>>;
       actualizado_en?: unknown;
     };
+    const normalizedEquipos: Record<string, Equipo> = {};
+    for (const [eid, eq] of Object.entries(raw.equipos ?? {})) {
+      normalizedEquipos[eid] = normalizeEquipoRaw(eid, eq);
+    }
     const parsed: PublicEquiposDoc = {
-      equipos: raw.equipos ?? {},
+      equipos: normalizedEquipos,
       actualizado_en: timestampToIso(raw.actualizado_en),
     };
     writePublicCache(PUBLIC_CACHE_KEYS.equipos, parsed);
@@ -219,7 +327,7 @@ export async function fetchPublicTorneoDoc(
   try {
     const snap = await getDoc(doc(db, 'public_snapshots', torneoId));
     if (!snap.exists()) return null;
-    const parsed = deserializeTorneoDoc(snap.data() as Record<string, unknown>);
+    const parsed = deserializeTorneoDoc(snap.data() as Record<string, unknown>, torneoId);
     writePublicCache(cacheKey, parsed);
     return parsed;
   } catch (error) {
@@ -243,12 +351,18 @@ export async function fetchPublicStats(
     if (!snap.exists()) return null;
     const raw = snap.data() as {
       categoria_id: string;
-      partidos?: Record<string, PublicStatLine[]>;
+      partidos?: Record<string, Partial<PublicStatLine>[]>;
       actualizado_en?: unknown;
     };
+    const normalizedPartidos: Record<string, PublicStatLine[]> = {};
+    for (const [pid, lines] of Object.entries(raw.partidos ?? {})) {
+      normalizedPartidos[pid] = Array.isArray(lines)
+        ? lines.map((line) => normalizePublicStatLineRaw(line))
+        : [];
+    }
     const parsed: PublicStatsDoc = {
       categoria_id: raw.categoria_id,
-      partidos: raw.partidos ?? {},
+      partidos: normalizedPartidos,
       actualizado_en: timestampToIso(raw.actualizado_en),
     };
     writePublicCache(cacheKey, parsed);
@@ -676,6 +790,33 @@ export async function saveTorneo(
     throw new Error('La URL del logo debe comenzar con https:// o http://.');
   }
 
+  const temaVisual = resolveTemaVisual(input.tema_visual ?? DEFAULT_TEMA_VISUAL);
+  if (
+    !isValidHexColor(temaVisual.color_primario) ||
+    !isValidHexColor(temaVisual.color_secundario) ||
+    !isValidHexColor(temaVisual.color_acento)
+  ) {
+    throw new Error('Los colores del tema visual deben ser códigos hexadecimales válidos (#RRGGBB).');
+  }
+  if (!isSafeHttpUrl(temaVisual.banner_url)) {
+    throw new Error('La URL del banner debe comenzar con https:// o http://.');
+  }
+  const cleanTema = {
+    color_primario: temaVisual.color_primario,
+    color_secundario: temaVisual.color_secundario,
+    color_acento: temaVisual.color_acento,
+    banner_url: temaVisual.banner_url?.trim() ? temaVisual.banner_url.trim().slice(0, 500) : null,
+  };
+
+  let maxJugadoresPlantel: number | null = null;
+  if (input.max_jugadores_plantel !== null && input.max_jugadores_plantel !== undefined) {
+    const parsedMax = Math.trunc(Number(input.max_jugadores_plantel));
+    if (!Number.isFinite(parsedMax) || parsedMax < 0 || parsedMax > 100) {
+      throw new Error('El máximo de jugadores por plantel debe estar entre 0 y 100.');
+    }
+    maxJugadoresPlantel = parsedMax === 0 ? null : parsedMax;
+  }
+
   const duplicateSlug = existingTorneos.find(
     (t) => t.slug === cleanSlug && t.id !== input.id
   );
@@ -702,6 +843,8 @@ export async function saveTorneo(
     pts_derrota: Math.max(0, Math.min(10, Math.trunc(input.pts_derrota))),
     pts_wo: Math.max(0, Math.min(10, Math.trunc(input.pts_wo))),
     logo_url: input.logo_url?.trim() ? input.logo_url.trim().slice(0, 500) : null,
+    max_jugadores_plantel: maxJugadoresPlantel,
+    tema_visual: cleanTema,
   };
 
   const summary: PublicTorneoSummary = toPublicTorneoSummary({
@@ -784,6 +927,25 @@ export async function saveCategoria(
   if (nombre.length < 2) {
     throw new Error('El nombre de la categoría debe tener al menos 2 caracteres.');
   }
+
+  const rawCopas = input.copas_playoff ?? {};
+  const copaEntries = Object.entries(rawCopas);
+  if (copaEntries.length > MAX_COPAS_PLAYOFF) {
+    throw new Error(`Una categoría puede tener hasta ${MAX_COPAS_PLAYOFF} copas de playoff.`);
+  }
+  const cleanCopas: Record<string, string> = {};
+  for (const [copaId, copaNombre] of copaEntries) {
+    const cleanId = copaId.trim().toLowerCase();
+    const cleanNombre = copaNombre.trim().slice(0, 40);
+    if (!isValidCopaId(cleanId)) {
+      throw new Error(`El identificador de copa "${copaId}" no es válido.`);
+    }
+    if (!isValidCopaNombre(cleanNombre)) {
+      throw new Error('El nombre de cada copa debe tener entre 2 y 40 caracteres.');
+    }
+    cleanCopas[cleanId] = cleanNombre;
+  }
+
   const id = input.id || generateId('cat');
   const path = `categorias/${id}`;
   const fullCat: Categoria = {
@@ -791,6 +953,7 @@ export async function saveCategoria(
     torneo_id: input.torneo_id,
     nombre,
     formato: input.formato,
+    copas_playoff: cleanCopas,
   };
 
   try {
@@ -799,12 +962,14 @@ export async function saveCategoria(
       batch.update(doc(db, 'categorias', id), {
         nombre,
         formato: input.formato,
+        copas_playoff: cleanCopas,
       });
     } else {
       batch.set(doc(db, 'categorias', id), {
         torneo_id: input.torneo_id,
         nombre,
         formato: input.formato,
+        copas_playoff: cleanCopas,
       });
       batch.set(doc(db, 'public_stats', id), {
         categoria_id: id,
@@ -917,6 +1082,7 @@ export async function saveEquipo(
   const nombre = input.nombre.trim().slice(0, 100);
   const nombre_corto = input.nombre_corto.trim().toUpperCase().slice(0, 10);
   const color_primario = input.color_primario.trim();
+  const descripcion = input.descripcion?.trim() ? input.descripcion.trim().slice(0, 300) : null;
 
   if (nombre.length < 2) {
     throw new Error('El nombre del equipo debe tener al menos 2 caracteres.');
@@ -937,6 +1103,7 @@ export async function saveEquipo(
     nombre_corto,
     escudo_url: input.escudo_url?.trim() ? input.escudo_url.trim().slice(0, 500) : null,
     color_primario,
+    descripcion,
   };
   const path = `equipos/${id}`;
   try {
@@ -959,6 +1126,103 @@ export async function saveEquipo(
     return id;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Atomic delegate team profile update: updates ONLY `nombre`, `nombre_corto`,
+ * `escudo_url`, and `descripcion` on `equipos/{equipoId}` AND mirrors the exact
+ * entry in `public_snapshots/_equipos` inside a single WriteBatch (0 extra reads).
+ */
+export async function delegateUpdateEquipoProfile(input: {
+  equipoId: string;
+  nombre: string;
+  nombre_corto: string;
+  escudo_url: string | null;
+  descripcion: string | null;
+  color_primario: string;
+  existingEquipo?: Equipo;
+}): Promise<Equipo> {
+  const nombre = input.nombre.trim().slice(0, 100);
+  const nombre_corto = input.nombre_corto.trim().toUpperCase().slice(0, 10);
+  const escudo_url = input.escudo_url?.trim() ? input.escudo_url.trim().slice(0, 500) : null;
+  const descripcion = input.descripcion?.trim() ? input.descripcion.trim().slice(0, 300) : null;
+  const color_primario = input.color_primario.trim();
+
+  if (nombre.length < 2) {
+    throw new Error('El nombre del equipo debe tener al menos 2 caracteres.');
+  }
+  if (nombre_corto.length < 2) {
+    throw new Error('El nombre corto debe tener entre 2 y 10 caracteres.');
+  }
+  if (!isSafeHttpUrl(escudo_url)) {
+    throw new Error('La URL del escudo debe comenzar con https:// o http://.');
+  }
+  if (!isValidHexColor(color_primario)) {
+    throw new Error('El color primario del equipo no es válido.');
+  }
+
+  const updatedEquipo: Equipo = {
+    id: input.equipoId,
+    nombre,
+    nombre_corto,
+    escudo_url,
+    color_primario,
+    descripcion,
+  };
+
+  // No-op guard: Firestore Rules require the delegate's `_equipos` update to change their team entry
+  if (
+    input.existingEquipo &&
+    input.existingEquipo.nombre === updatedEquipo.nombre &&
+    input.existingEquipo.nombre_corto === updatedEquipo.nombre_corto &&
+    (input.existingEquipo.escudo_url ?? null) === updatedEquipo.escudo_url &&
+    (input.existingEquipo.descripcion ?? null) === updatedEquipo.descripcion
+  ) {
+    return updatedEquipo;
+  }
+
+  const path = `equipos/${input.equipoId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'equipos', input.equipoId), {
+      nombre,
+      nombre_corto,
+      escudo_url,
+      descripcion,
+    });
+    batch.update(
+      doc(db, 'public_snapshots', '_equipos'),
+      new FieldPath('equipos', input.equipoId),
+      updatedEquipo,
+      'actualizado_en',
+      serverTimestamp()
+    );
+    await batch.commit();
+
+    // Update sessionStorage cache in-place so returning to Portal Público costs 0 reads
+    const cachedEquipos = readPublicCache<PublicEquiposDoc>(PUBLIC_CACHE_KEYS.equipos);
+    if (cachedEquipos) {
+      writePublicCache(PUBLIC_CACHE_KEYS.equipos, {
+        ...cachedEquipos,
+        equipos: {
+          ...cachedEquipos.equipos,
+          [input.equipoId]: updatedEquipo,
+        },
+        actualizado_en: new Date().toISOString(),
+      });
+    } else {
+      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.equipos);
+    }
+
+    return updatedEquipo;
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      throw new Error(
+        'No tenés permisos para editar este equipo. Verificá que tu delegación esté activa.'
+      );
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1545,14 +1809,21 @@ export async function savePartido(
   }
 
   const playoffFase = isPlayoffFase(input.fase) ? input.fase : null;
+  const copaId = playoffFase ? input.copa_id?.trim().toLowerCase() || null : null;
+
+  if (playoffFase && (!copaId || !isValidCopaId(copaId))) {
+    throw new Error('Seleccioná una copa de playoff válida para este cruce.');
+  }
+
   const targetId = playoffFase
-    ? makePlayoffPartidoId(input.categoria_id, playoffFase, input.orden_llave!)
+    ? makePlayoffPartidoId(input.categoria_id, copaId!, playoffFase, input.orden_llave!)
     : input.id || generateId('partido');
 
   const payload = {
     categoria_id: input.categoria_id,
     zona_id: playoffFase ? null : input.zona_id || null,
     fase: input.fase,
+    copa_id: copaId,
     numero_fecha: input.numero_fecha,
     orden_llave: playoffFase ? input.orden_llave! : null,
     local_id: input.local_id,
@@ -1584,8 +1855,8 @@ export async function savePartido(
 
   const slotConflictMessage = playoffFase
     ? PLAYOFF_FASE_CONFIG[playoffFase].maxSlots === 1
-      ? `Ya existe un partido cargado para ${PLAYOFF_FASE_CONFIG[playoffFase].label} en esta categoría.`
-      : `Ya existe un partido cargado para ${PLAYOFF_FASE_CONFIG[playoffFase].label} · Llave #${input.orden_llave} en esta categoría.`
+      ? `Ya existe un partido cargado para ${PLAYOFF_FASE_CONFIG[playoffFase].label} en esta copa.`
+      : `Ya existe un partido cargado para ${PLAYOFF_FASE_CONFIG[playoffFase].label} · Llave #${input.orden_llave} en esta copa.`
     : '';
 
   const path = `partidos/${targetId}`;
@@ -1623,7 +1894,7 @@ export async function savePartido(
       return targetId;
     }
 
-    // Moving a playoff match to a different phase/orden_llave slot atomically
+    // Moving a playoff match to a different copa/phase/orden_llave slot atomically
     if (playoffFase && input.id !== targetId) {
       const oldRef = doc(db, 'partidos', input.id);
       const targetRef = doc(db, 'partidos', targetId);
@@ -1648,15 +1919,17 @@ export async function savePartido(
       return targetId;
     }
 
-    // In-place update: omit immutable categoria_id, fase, orden_llave per Firestore Rules
+    // In-place update: omit immutable categoria_id, fase, copa_id, orden_llave per Firestore Rules
     const {
       categoria_id: _immutableCat,
       fase: _immutableFase,
+      copa_id: _immutableCopa,
       orden_llave: _immutableOrden,
       ...updatable
     } = payload;
     void _immutableCat;
     void _immutableFase;
+    void _immutableCopa;
     void _immutableOrden;
 
     const batch = writeBatch(db);
@@ -1727,7 +2000,9 @@ export async function fetchEstadisticasByPartido(
     const snap = await getDocs(
       query(collection(db, path), where('partido_id', '==', partidoId), limit(100))
     );
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as EstadisticaPartido);
+    return snap.docs.map((d) =>
+      normalizeEstadisticaRaw(d.id, d.data() as Record<string, unknown>)
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1749,8 +2024,10 @@ export async function saveEstadisticasPartido(params: {
     if (!isValidJugadorId(entry.jugador_id)) {
       throw new Error('Identificador de jugador inválido al guardar estadísticas.');
     }
-    if (!isValidPlayerPoints(entry.puntos)) {
-      throw new Error('Los puntos por jugador deben ser un número entero entre 0 y 200.');
+    if (!isValidPlayerStatLine(entry)) {
+      throw new Error(
+        'Valores de estadística fuera de rango: PTS (0..200), REB/AST/ROB/TAP (0..100), VAL (-50..200).'
+      );
     }
     const statId = makeEstadisticaPartidoId(params.partidoId, entry.jugador_id);
     desiredIds.add(statId);
@@ -1764,10 +2041,29 @@ export async function saveEstadisticasPartido(params: {
         jugador_id: entry.jugador_id,
         equipo_id: entry.equipo_id,
         puntos: entry.puntos,
+        rebotes: entry.rebotes,
+        asistencias: entry.asistencias,
+        robos: entry.robos,
+        tapones: entry.tapones,
+        valoracion: entry.valoracion,
       });
       mutations += 1;
-    } else if (existing.puntos !== entry.puntos) {
-      batch.update(ref, { puntos: entry.puntos });
+    } else if (
+      existing.puntos !== entry.puntos ||
+      existing.rebotes !== entry.rebotes ||
+      existing.asistencias !== entry.asistencias ||
+      existing.robos !== entry.robos ||
+      existing.tapones !== entry.tapones ||
+      existing.valoracion !== entry.valoracion
+    ) {
+      batch.update(ref, {
+        puntos: entry.puntos,
+        rebotes: entry.rebotes,
+        asistencias: entry.asistencias,
+        robos: entry.robos,
+        tapones: entry.tapones,
+        valoracion: entry.valoracion,
+      });
       mutations += 1;
     }
   }
@@ -1789,6 +2085,11 @@ export async function saveEstadisticasPartido(params: {
       dorsal: e.dorsal,
       equipo_id: e.equipo_id,
       puntos: e.puntos,
+      rebotes: e.rebotes,
+      asistencias: e.asistencias,
+      robos: e.robos,
+      tapones: e.tapones,
+      valoracion: e.valoracion,
     }));
     batch.set(
       publicStatsRef,
@@ -1900,25 +2201,24 @@ export async function rebuildPublicSnapshots(): Promise<{
       getDocs(query(collection(db, 'planteles_jugadores'), limit(1000))),
     ]);
 
-    const torneos: Torneo[] = torneosSnap.docs.map((d) => {
-      const raw = d.data() as Omit<Torneo, 'id' | 'fecha_limite_lista'> & {
-        fecha_limite_lista?: unknown;
-      };
-      return {
-        id: d.id,
-        ...raw,
-        fecha_limite_lista: timestampToIso(raw.fecha_limite_lista),
-      };
-    });
-    const categorias = categoriasSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Categoria);
+    const torneos: Torneo[] = torneosSnap.docs.map((d) =>
+      normalizeTorneoRaw(d.id, d.data() as Record<string, unknown>)
+    );
+    const categorias = categoriasSnap.docs.map((d) =>
+      normalizeCategoriaRaw(d.id, d.data() as Record<string, unknown>)
+    );
     const zonas = zonasSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Zona);
-    const equipos = equiposSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Equipo);
+    const equipos = equiposSnap.docs.map((d) =>
+      normalizeEquipoRaw(d.id, d.data() as Record<string, unknown>)
+    );
     const inscripciones = inscripcionesSnap.docs.map(
       (d) => ({ id: d.id, ...d.data() }) as InscripcionEquipo
     );
-    const partidos = partidosSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Partido);
-    const estadisticas = statsSnap.docs.map(
-      (d) => ({ id: d.id, ...d.data() }) as EstadisticaPartido
+    const partidos = partidosSnap.docs.map((d) =>
+      normalizePartidoRaw(d.id, d.data() as Record<string, unknown>)
+    );
+    const estadisticas = statsSnap.docs.map((d) =>
+      normalizeEstadisticaRaw(d.id, d.data() as Record<string, unknown>)
     );
     const planteles = plantelesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugador);
 
@@ -2002,6 +2302,7 @@ export async function seedDatabaseFromSpec(): Promise<{
   equipos: number;
   jugadores: number;
   partidos: number;
+  estadisticas: number;
 }> {
   const seed = buildSeedDataset();
   const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
@@ -2047,8 +2348,29 @@ export async function seedDatabaseFromSpec(): Promise<{
     const { id, ...data } = m;
     ops.push((batch) => batch.set(doc(db, 'partidos', id), data));
   }
+  for (const s of seed.estadisticas) {
+    const { id, ...data } = s;
+    ops.push((batch) => batch.set(doc(db, 'estadisticas_partido', id), data));
+  }
 
   try {
+    // Seed delegate invitations only if they don't already exist (preserves admin overrides & immutable creado_por)
+    for (const inv of seed.invitacionesDelegados) {
+      const emailKey = normalizeEmailKey(inv.email);
+      const invRef = doc(db, 'invitaciones_delegados', emailKey);
+      const snap = await getDoc(invRef);
+      if (!snap.exists()) {
+        ops.push((batch) =>
+          batch.set(invRef, {
+            email: emailKey,
+            equipo_id: inv.equipo_id,
+            activo: true,
+            creado_por: 'seed_system',
+          })
+        );
+      }
+    }
+
     await commitOperationsInBatches(ops);
     await rebuildPublicSnapshots();
     return {
@@ -2056,6 +2378,7 @@ export async function seedDatabaseFromSpec(): Promise<{
       equipos: seed.equipos.length,
       jugadores: seed.jugadores.length,
       partidos: seed.partidos.length,
+      estadisticas: seed.estadisticas.length,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'seed_batch');

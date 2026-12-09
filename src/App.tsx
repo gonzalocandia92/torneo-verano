@@ -5,9 +5,13 @@ import { PublicPortal } from './components/public/PublicPortal';
 import { AdminLoginScreen } from './components/admin/AdminLoginScreen';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { DelegatePortal } from './components/delegate/DelegatePortal';
-import type { PublicTournamentSnapshot } from './domain/types';
+import type { Equipo, PublicStatsDoc, PublicTournamentSnapshot } from './domain/types';
 import { buildSeedDataset } from './domain/seedData';
-import { mergeTorneoDocIntoSnapshot, toPublicTorneoSummary } from './domain/publicSnapshots';
+import {
+  buildPublicStatsPayload,
+  mergeTorneoDocIntoSnapshot,
+  toPublicTorneoSummary,
+} from './domain/publicSnapshots';
 import {
   fetchAllPublicSnapshots,
   fetchPublicInitialPortalData,
@@ -179,23 +183,49 @@ const AppShell: React.FC = () => {
     }
   }, [authReady, route, isAdmin, isDelegate, navigateTo]);
 
-  const previewData = useMemo<PublicTournamentSnapshot>(() => {
+  const previewBundle = useMemo<{
+    snapshot: PublicTournamentSnapshot;
+    statsByCategory: Record<string, PublicStatsDoc>;
+  }>(() => {
     const seed = buildSeedDataset();
+    const nowIso = new Date().toISOString();
+    const statsByCategory: Record<string, PublicStatsDoc> = {};
+    for (const cat of seed.categorias) {
+      const payload = buildPublicStatsPayload({
+        categoriaId: cat.id,
+        estadisticas: seed.estadisticas,
+        planteles: seed.planteles,
+      });
+      statsByCategory[cat.id] = {
+        ...payload,
+        actualizado_en: nowIso,
+      };
+    }
     return {
-      torneos: seed.torneos,
-      torneoIndex: seed.torneos.map(toPublicTorneoSummary),
-      categorias: seed.categorias,
-      zonas: seed.zonas,
-      equipos: seed.equipos,
-      inscripciones: seed.inscripciones,
-      planteles: seed.planteles,
-      partidos: seed.partidos,
-      actualizado_en: new Date().toISOString(),
+      snapshot: {
+        torneos: seed.torneos,
+        torneoIndex: seed.torneos.map(toPublicTorneoSummary),
+        categorias: seed.categorias,
+        zonas: seed.zonas,
+        equipos: seed.equipos,
+        inscripciones: seed.inscripciones,
+        planteles: seed.planteles,
+        partidos: seed.partidos,
+        actualizado_en: nowIso,
+      },
+      statsByCategory,
     };
   }, []);
 
+  const handleEquipoUpdated = useCallback((updated: Equipo) => {
+    setLiveData((prev) => ({
+      ...prev,
+      equipos: prev.equipos.map((e) => (e.id === updated.id ? updated : e)),
+    }));
+  }, []);
+
   const isShowingPreview = previewEnabled && liveData.torneos.length === 0;
-  const activePublicData = isShowingPreview ? previewData : liveData;
+  const activePublicData = isShowingPreview ? previewBundle.snapshot : liveData;
 
   if (route === 'admin') {
     if (!authReady || !isAdmin) {
@@ -214,12 +244,19 @@ const AppShell: React.FC = () => {
     if (!authReady || !isDelegate) {
       return <AdminLoginScreen context="delegado" onBackToPublic={() => navigateTo('public')} />;
     }
-    return <DelegatePortal data={liveData} onExitToPublic={() => navigateTo('public')} />;
+    return (
+      <DelegatePortal
+        data={liveData}
+        onEquipoUpdated={handleEquipoUpdated}
+        onExitToPublic={() => navigateTo('public')}
+      />
+    );
   }
 
   return (
     <PublicPortal
       data={activePublicData}
+      previewStatsByCategory={isShowingPreview ? previewBundle.statsByCategory : undefined}
       loading={loading}
       refreshing={refreshing}
       loadingTorneo={loadingTorneo}

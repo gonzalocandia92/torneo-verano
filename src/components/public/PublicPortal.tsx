@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   Eye,
@@ -10,20 +10,29 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import type { PlantelJugador, PublicTournamentSnapshot } from '../../domain/types';
-import { selectDefaultTournament } from '../../domain/validation';
+import type {
+  Partido,
+  PlantelJugador,
+  PublicStatsDoc,
+  PublicTournamentSnapshot,
+} from '../../domain/types';
+import { isSafeHttpUrl, selectDefaultTournament } from '../../domain/validation';
+import { buildThemeCssVariables } from '../../domain/theme';
+import { fetchPublicStats } from '../../services/tournamentService';
 import { TORNEO_ESTADO_LABEL } from '../shared/Badges';
 import { FixtureView } from './FixtureView';
 import { StandingsView } from './StandingsView';
 import { PlayoffsView } from './PlayoffsView';
-import { ScorersView } from './ScorersView';
+import { LeadersView } from './ScorersView';
 import { TeamsView } from './TeamsView';
 import { TeamProfileView } from './TeamProfileView';
+import { MatchDetailModal } from './MatchDetailModal';
 
-export type PublicTab = 'fixture' | 'posiciones' | 'playoffs' | 'goleadores' | 'equipos';
+export type PublicTab = 'fixture' | 'posiciones' | 'playoffs' | 'lideres' | 'equipos';
 
 interface PublicPortalProps {
   data: PublicTournamentSnapshot;
+  previewStatsByCategory?: Record<string, PublicStatsDoc>;
   loading: boolean;
   refreshing?: boolean;
   loadingTorneo?: boolean;
@@ -63,6 +72,7 @@ function formatUpdatedTimestamp(iso: string | null | undefined): string | null {
 
 export const PublicPortal: React.FC<PublicPortalProps> = ({
   data,
+  previewStatsByCategory,
   loading,
   refreshing = false,
   loadingTorneo = false,
@@ -83,16 +93,51 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>('');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
   const [selectedTeamInscripcionId, setSelectedTeamInscripcionId] = useState<string | null>(null);
+  const [selectedMatchForDetail, setSelectedMatchForDetail] = useState<Partido | null>(null);
   const [rosterCache, setRosterCache] = useState<Record<string, PlantelJugador[]>>({});
+  const [statsCache, setStatsCache] = useState<Record<string, PublicStatsDoc | null>>({});
+  const [loadingStatsCatId, setLoadingStatsCatId] = useState<string | null>(null);
+  const [statsErrorByCat, setStatsErrorByCat] = useState<Record<string, string | null>>({});
+  const [bannerFailed, setBannerFailed] = useState(false);
 
-  // Clear in-memory roster cache whenever the user triggers a manual refresh.
+  const statsCacheRef = useRef(statsCache);
+  statsCacheRef.current = statsCache;
+
+  // Clear in-memory roster & stats caches whenever user triggers manual refresh.
   useEffect(() => {
     setRosterCache({});
+    setStatsCache({});
+    setStatsErrorByCat({});
   }, [refreshVersion]);
 
   const handleRosterLoaded = useCallback((inscripcionId: string, rows: PlantelJugador[]) => {
     setRosterCache((prev) => ({ ...prev, [inscripcionId]: rows }));
   }, []);
+
+  const ensureCategoryStats = useCallback(
+    async (categoriaId: string, forceRefresh = false) => {
+      if (!categoriaId || isPreviewMode) return;
+      if (!forceRefresh && Object.prototype.hasOwnProperty.call(statsCacheRef.current, categoriaId)) {
+        return;
+      }
+      setLoadingStatsCatId(categoriaId);
+      setStatsErrorByCat((prev) => ({ ...prev, [categoriaId]: null }));
+      try {
+        const doc = await fetchPublicStats(categoriaId, forceRefresh);
+        setStatsCache((prev) => ({ ...prev, [categoriaId]: doc }));
+      } catch (err) {
+        console.error('Error al cargar estadísticas públicas:', err);
+        setStatsErrorByCat((prev) => ({
+          ...prev,
+          [categoriaId]:
+            'No pudimos cargar las estadísticas de esta categoría. Reintentá en unos segundos.',
+        }));
+      } finally {
+        setLoadingStatsCatId((current) => (current === categoriaId ? null : current));
+      }
+    },
+    [isPreviewMode]
+  );
 
   const torneoOptions = useMemo(() => {
     if (data.torneoIndex && data.torneoIndex.length > 0) {
@@ -109,12 +154,41 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     return selectDefaultTournament(data.torneos);
   }, [data.torneos, selectedTorneoId]);
 
+  const themeCssVars = useMemo(
+    () => buildThemeCssVariables(activeTorneo?.tema_visual),
+    [activeTorneo?.tema_visual]
+  );
+
+  const safeBannerUrl = useMemo(() => {
+    const raw = activeTorneo?.tema_visual?.banner_url;
+    return raw && isSafeHttpUrl(raw) ? raw : null;
+  }, [activeTorneo?.tema_visual?.banner_url]);
+
+  useEffect(() => {
+    setBannerFailed(false);
+  }, [safeBannerUrl]);
+
   const selectorTorneoValue = selectedTorneoId || activeTorneo?.id || '';
 
   const categoriasForTorneo = useMemo(() => {
     if (!activeTorneo) return [];
     return data.categorias.filter((c) => c.torneo_id === activeTorneo.id);
   }, [data.categorias, activeTorneo]);
+
+  const torneoCategoriaIdSet = useMemo(
+    () => new Set(categoriasForTorneo.map((c) => c.id)),
+    [categoriasForTorneo]
+  );
+
+  const allTorneoInscripciones = useMemo(
+    () => data.inscripciones.filter((i) => torneoCategoriaIdSet.has(i.categoria_id)),
+    [data.inscripciones, torneoCategoriaIdSet]
+  );
+
+  const allTorneoPartidos = useMemo(
+    () => data.partidos.filter((p) => torneoCategoriaIdSet.has(p.categoria_id)),
+    [data.partidos, torneoCategoriaIdSet]
+  );
 
   const activeCategoria = useMemo(() => {
     if (selectedCategoriaId) {
@@ -123,6 +197,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     }
     return categoriasForTorneo[0] ?? null;
   }, [categoriasForTorneo, selectedCategoriaId]);
+
+  // Lazily fetch public_stats ONLY when user opens Líderes tab (never on initial portal load)
+  useEffect(() => {
+    if (activeTab === 'lideres' && activeCategoria) {
+      void ensureCategoryStats(activeCategoria.id, false);
+    }
+  }, [activeTab, activeCategoria, ensureCategoryStats, refreshVersion]);
+
+  const handleOpenMatchDetail = useCallback(
+    (partido: Partido) => {
+      setSelectedMatchForDetail(partido);
+      void ensureCategoryStats(partido.categoria_id, false);
+    },
+    [ensureCategoryStats]
+  );
 
   const zonasForCategoria = useMemo(() => {
     if (!activeCategoria) return [];
@@ -144,16 +233,34 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     return data.planteles.filter((p) => p.categoria_id === activeCategoria.id);
   }, [isPreviewMode, data.planteles, activeCategoria]);
 
+  const activeCategoryStats: PublicStatsDoc | null = useMemo(() => {
+    if (!activeCategoria) return null;
+    if (isPreviewMode) {
+      return previewStatsByCategory?.[activeCategoria.id] ?? null;
+    }
+    return statsCache[activeCategoria.id] ?? null;
+  }, [activeCategoria, isPreviewMode, previewStatsByCategory, statsCache]);
+
+  const modalStatsDoc: PublicStatsDoc | null = useMemo(() => {
+    if (!selectedMatchForDetail) return null;
+    if (isPreviewMode) {
+      return previewStatsByCategory?.[selectedMatchForDetail.categoria_id] ?? null;
+    }
+    return statsCache[selectedMatchForDetail.categoria_id] ?? null;
+  }, [selectedMatchForDetail, isPreviewMode, previewStatsByCategory, statsCache]);
+
   const handleSelectTorneo = (torneoId: string) => {
     setSelectedTorneoId(torneoId);
     setSelectedCategoriaId('');
     setSelectedTeamInscripcionId(null);
+    setSelectedMatchForDetail(null);
     onSelectTorneo(torneoId);
   };
 
   const handleSelectCategoria = (categoriaId: string) => {
     setSelectedCategoriaId(categoriaId);
     setSelectedTeamInscripcionId(null);
+    setSelectedMatchForDetail(null);
   };
 
   const handleSwitchTab = (tab: PublicTab) => {
@@ -170,23 +277,40 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     { id: 'fixture', label: 'Fixture', icon: <CalendarDays className="w-5 h-5" /> },
     { id: 'posiciones', label: 'Posiciones', icon: <Trophy className="w-5 h-5" /> },
     { id: 'playoffs', label: 'Playoffs', icon: <GitBranch className="w-5 h-5" /> },
-    { id: 'goleadores', label: 'Goleadores', icon: <Medal className="w-5 h-5" /> },
+    { id: 'lideres', label: 'Líderes', icon: <Medal className="w-5 h-5" /> },
     { id: 'equipos', label: 'Equipos', icon: <Users className="w-5 h-5" /> },
   ];
 
+  const modalCategoria = selectedMatchForDetail
+    ? categoriasForTorneo.find((c) => c.id === selectedMatchForDetail.categoria_id)
+    : undefined;
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Sticky Top Bar: 3-zone contract on desktop, compact 56px on mobile */}
-      <header className="sticky top-0 z-30 h-14 md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
+    <div
+      className="min-h-screen bg-slate-50 text-slate-900 flex flex-col"
+      style={themeCssVars as React.CSSProperties}
+    >
+      {/* Sticky Top Bar styled with tournament primary color + WCAG AA contrast foreground */}
+      <header
+        className="sticky top-0 z-30 h-14 md:h-16 shadow-xs"
+        style={{
+          backgroundColor: 'var(--color-primario)',
+          color: 'var(--color-primario-fg)',
+        }}
+      >
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => handleSwitchTab('fixture')}
-            className="flex items-center gap-2 font-display text-2xl font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 rounded-lg"
+            className="flex items-center gap-2 font-display text-2xl font-bold tracking-tight whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 rounded-lg"
           >
             <span
-              className="w-7 h-7 rounded-lg bg-orange-600 text-white flex items-center justify-center text-sm font-bold"
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-sm font-bold"
+              style={{
+                backgroundColor: 'var(--color-acento)',
+                color: 'var(--color-acento-fg)',
+              }}
               aria-hidden="true"
             >
               LB
@@ -206,10 +330,13 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => handleSwitchTab(item.id)}
-                  className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 ${
+                  style={
                     active
-                      ? 'border-orange-600 text-slate-950'
-                      : 'border-transparent text-slate-500 hover:text-slate-900'
+                      ? { borderColor: 'var(--color-acento)' }
+                      : { borderColor: 'transparent' }
+                  }
+                  className={`py-5 border-b-[3px] transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${
+                    active ? 'opacity-100' : 'opacity-75 hover:opacity-100'
                   }`}
                 >
                   {item.label}
@@ -218,7 +345,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             })}
           </nav>
 
-          {/* Zone 3: Discrete Management Access icon/button per DESIGN_SYSTEM.md §4 */}
+          {/* Zone 3: Discrete Management Access */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
@@ -230,17 +357,17 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     ? 'Ir al Portal de Delegado'
                     : 'Acceso de Gestión (Admin / Delegados)'
               }
-              className="min-h-[44px] min-w-[44px] px-3 rounded-xl text-slate-500 hover:text-slate-950 hover:bg-slate-100 transition-colors inline-flex items-center justify-center gap-2 text-xs font-semibold whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+              className="min-h-[44px] min-w-[44px] px-3 rounded-xl hover:bg-black/15 transition-colors inline-flex items-center justify-center gap-2 text-xs font-semibold whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
             >
               {isAdmin ? (
                 <>
-                  <ShieldCheck className="w-4 h-4 text-orange-600" />
-                  <span className="hidden sm:inline text-slate-900">Panel Admin</span>
+                  <ShieldCheck className="w-4 h-4" />
+                  <span className="hidden sm:inline">Panel Admin</span>
                 </>
               ) : isDelegate ? (
                 <>
-                  <Users className="w-4 h-4 text-orange-600" />
-                  <span className="hidden sm:inline text-slate-900">Mi Equipo</span>
+                  <Users className="w-4 h-4" />
+                  <span className="hidden sm:inline">Mi Equipo</span>
                 </>
               ) : (
                 <Lock className="w-4 h-4" />
@@ -250,7 +377,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         </div>
       </header>
 
-      {/* Preview Mode Notice (only when user explicitly activates local preview on empty DB) */}
+      {/* Preview Mode Notice */}
       {isPreviewMode && (
         <div className="bg-slate-900 text-white text-xs">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -261,7 +388,8 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               <button
                 type="button"
                 onClick={onEnterAdmin}
-                className="font-semibold text-orange-400 hover:text-orange-300 underline underline-offset-2 whitespace-nowrap"
+                className="font-semibold underline underline-offset-2 whitespace-nowrap"
+                style={{ color: 'var(--color-acento)' }}
               >
                 Abrir Admin
               </button>
@@ -277,7 +405,32 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         </div>
       )}
 
-      {/* Tournament & Category Selector Bar (scrollable, non-sticky to respect 15% mobile cap) */}
+      {/* Optional Tournament Hero Banner (gracefully hidden if URL missing or fails to load) */}
+      {activeTorneo && safeBannerUrl && !bannerFailed && (
+        <div className="relative h-32 sm:h-44 w-full overflow-hidden bg-slate-900">
+          <img
+            src={safeBannerUrl}
+            alt={`Banner de ${activeTorneo.nombre}`}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setBannerFailed(true)}
+            className="w-full h-full object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/40 to-slate-950/15 flex items-end">
+            <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 pb-4 text-white">
+              <div className="text-[11px] font-bold uppercase tracking-wider opacity-85">
+                {TORNEO_ESTADO_LABEL[activeTorneo.estado]} · {activeTorneo.fecha_inicio} al{' '}
+                {activeTorneo.fecha_fin}
+              </div>
+              <div className="font-display text-2xl sm:text-4xl font-bold tracking-tight leading-tight">
+                {activeTorneo.nombre}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tournament & Category Selector Bar */}
       {activeTorneo && (
         <div className="bg-white border-b border-slate-200">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
@@ -293,7 +446,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   id="public-torneo-select"
                   value={selectorTorneoValue}
                   onChange={(e) => handleSelectTorneo(e.target.value)}
-                  className="w-full min-h-[44px] pl-3 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 truncate focus:outline-none focus:ring-2 focus:ring-orange-600 focus:bg-white"
+                  className="w-full min-h-[44px] pl-3 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 truncate focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
                 >
                   {torneoOptions.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -315,7 +468,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   value={activeCategoria?.id ?? ''}
                   onChange={(e) => handleSelectCategoria(e.target.value)}
                   disabled={categoriasForTorneo.length === 0 || loadingTorneo}
-                  className="w-full min-h-[44px] pl-3 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 truncate focus:outline-none focus:ring-2 focus:ring-orange-600 focus:bg-white disabled:opacity-50"
+                  className="w-full min-h-[44px] pl-3 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 truncate focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white disabled:opacity-50"
                 >
                   {categoriasForTorneo.length === 0 ? (
                     <option value="">Sin categorías</option>
@@ -358,7 +511,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     type="button"
                     onClick={() => onForceRefresh(activeTorneo.id)}
                     disabled={refreshing}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold text-xs transition-colors disabled:opacity-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold text-xs transition-colors disabled:opacity-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                     <span>{refreshing ? 'Actualizando...' : 'Actualizar'}</span>
@@ -391,14 +544,18 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             <button
               type="button"
               onClick={onRetry}
-              className="px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 min-h-[44px]"
+              className="px-4 py-2.5 rounded-xl text-sm font-semibold min-h-[44px]"
+              style={{
+                backgroundColor: 'var(--color-primario)',
+                color: 'var(--color-primario-fg)',
+              }}
             >
               Reintentar
             </button>
           </div>
         ) : !activeTorneo ? (
           <div className="max-w-xl mx-auto my-8 bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-5">
-            <div className="w-14 h-14 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center mx-auto">
+            <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-800 flex items-center justify-center mx-auto">
               <Trophy className="w-7 h-7" />
             </div>
             <div className="space-y-2">
@@ -413,7 +570,11 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               <button
                 type="button"
                 onClick={onEnterAdmin}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 transition-colors min-h-[44px] inline-flex items-center justify-center gap-2"
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl text-sm font-semibold transition-opacity hover:opacity-90 min-h-[44px] inline-flex items-center justify-center gap-2"
+                style={{
+                  backgroundColor: 'var(--color-primario)',
+                  color: 'var(--color-primario-fg)',
+                }}
               >
                 <Lock className="w-4 h-4" />
                 Ingresar al Panel Admin
@@ -438,6 +599,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         ) : selectedTeamInscripcionId ? (
           <TeamProfileView
             torneo={activeTorneo}
+            copasPlayoff={activeCategoria.copas_playoff}
             inscripcionId={selectedTeamInscripcionId}
             inscripciones={inscripcionesForCategoria}
             equipos={data.equipos}
@@ -450,14 +612,20 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             refreshVersion={refreshVersion}
             onBack={() => setSelectedTeamInscripcionId(null)}
             onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
+            onOpenMatchDetail={handleOpenMatchDetail}
           />
         ) : activeTab === 'fixture' ? (
           <FixtureView
+            categoria={activeCategoria}
+            categorias={categoriasForTorneo}
             partidos={partidosForCategoria}
+            allTorneoPartidos={allTorneoPartidos}
             inscripciones={inscripcionesForCategoria}
+            allTorneoInscripciones={allTorneoInscripciones}
             equipos={data.equipos}
             zonas={zonasForCategoria}
             onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
+            onOpenMatchDetail={handleOpenMatchDetail}
           />
         ) : activeTab === 'posiciones' ? (
           <StandingsView
@@ -471,18 +639,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           />
         ) : activeTab === 'playoffs' ? (
           <PlayoffsView
-            categoriaNombre={activeCategoria.nombre}
+            categoria={activeCategoria}
             partidos={partidosForCategoria}
             inscripciones={inscripcionesForCategoria}
             equipos={data.equipos}
             onSelectTeam={(id) => setSelectedTeamInscripcionId(id)}
+            onOpenMatchDetail={handleOpenMatchDetail}
           />
-        ) : activeTab === 'goleadores' ? (
-          <ScorersView
+        ) : activeTab === 'lideres' ? (
+          <LeadersView
             categoriaId={activeCategoria.id}
             categoriaNombre={activeCategoria.nombre}
-            isPreviewMode={isPreviewMode}
-            refreshVersion={refreshVersion}
+            publicStats={activeCategoryStats}
+            loading={!isPreviewMode && loadingStatsCatId === activeCategoria.id}
+            error={statsErrorByCat[activeCategoria.id] ?? null}
+            onRetry={() => void ensureCategoryStats(activeCategoria.id, true)}
             equipos={data.equipos}
             inscripciones={inscripcionesForCategoria}
             partidos={partidosForCategoria}
@@ -501,6 +672,23 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         )}
       </main>
 
+      {/* Finished Match Boxscore Modal */}
+      {selectedMatchForDetail && (
+        <MatchDetailModal
+          partido={selectedMatchForDetail}
+          copasPlayoff={modalCategoria?.copas_playoff}
+          inscripciones={allTorneoInscripciones}
+          equipos={data.equipos}
+          matchStats={modalStatsDoc?.partidos[selectedMatchForDetail.id] ?? []}
+          loadingStats={
+            !isPreviewMode && loadingStatsCatId === selectedMatchForDetail.categoria_id
+          }
+          statsError={statsErrorByCat[selectedMatchForDetail.categoria_id] ?? null}
+          onRetryStats={() => void ensureCategoryStats(selectedMatchForDetail.categoria_id, true)}
+          onClose={() => setSelectedMatchForDetail(null)}
+        />
+      )}
+
       {/* Fixed Bottom Navigation Bar (Mobile Only, 64px height) */}
       <nav
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
@@ -514,8 +702,9 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => handleSwitchTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-600 ${
-                  active ? 'text-orange-600' : 'text-slate-500 hover:text-slate-800'
+                style={active ? { color: 'var(--color-primario)' } : undefined}
+                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900 ${
+                  active ? 'font-bold' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 {item.icon}

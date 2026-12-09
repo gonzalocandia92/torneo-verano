@@ -3,6 +3,8 @@ import {
   Calculator,
   CalendarDays,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   FileText,
   GitBranch,
@@ -10,10 +12,12 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Trophy,
   X,
 } from 'lucide-react';
 import type {
   EstadisticaPartido,
+  LeaderStatKey,
   ParcialesPartido,
   Partido,
   PartidoEstado,
@@ -35,7 +39,13 @@ import {
   isPlayoffFase,
   type PlayoffFase,
 } from '../../domain/playoffs';
-import { isValidPlayerPoints, MAX_PLAYER_MATCH_POINTS } from '../../domain/scorers';
+import {
+  LEADER_STAT_CONFIG,
+  LEADER_STAT_KEYS,
+  isValidPlayerStatLine,
+  isValidPlayerStatValue,
+} from '../../domain/scorers';
+import { calculateStandings } from '../../domain/standings';
 import {
   clearEstadisticasForPartido,
   deletePartido,
@@ -54,11 +64,23 @@ interface AdminFixtureSectionProps {
 
 type FixtureSectionMode = 'regular' | 'playoffs';
 
+type PlayerStatDraft = Record<LeaderStatKey, string>;
+
+const EMPTY_STAT_DRAFT: PlayerStatDraft = {
+  puntos: '',
+  rebotes: '',
+  asistencias: '',
+  robos: '',
+  tapones: '',
+  valoracion: '',
+};
+
 interface FixtureFormState {
   id: string;
   mode: FixtureSectionMode;
   zona_id: string;
   numero_fecha: number;
+  copa_id: string;
   playoff_fase: PlayoffFase;
   orden_llave: number;
   local_id: string;
@@ -78,7 +100,7 @@ interface ResultFormState {
   useScorers: boolean;
   loadingStats: boolean;
   existingStats: EstadisticaPartido[];
-  playerPoints: Record<string, string>;
+  playerStats: Record<string, PlayerStatDraft>;
   localRoster: PlantelJugador[];
   visitanteRoster: PlantelJugador[];
 }
@@ -90,6 +112,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
   const [sectionMode, setSectionMode] = useState<FixtureSectionMode>('regular');
+  const [showQualifiersHelper, setShowQualifiersHelper] = useState(false);
   const [rosterCache, setRosterCache] = useState<Record<string, PlantelJugador[]>>({});
 
   const [showMatchForm, setShowMatchForm] = useState(false);
@@ -98,6 +121,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     mode: 'regular',
     zona_id: '',
     numero_fecha: 1,
+    copa_id: '',
     playoff_fase: 'semis',
     orden_llave: 1,
     local_id: '',
@@ -119,16 +143,31 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     [data.inscripciones]
   );
 
-  const activeTorneoId =
-    data.torneos.find((t) => t.id === selectedTorneoId)?.id ?? data.torneos[0]?.id ?? '';
+  const activeTorneo = useMemo(
+    () => data.torneos.find((t) => t.id === selectedTorneoId) ?? data.torneos[0] ?? null,
+    [data.torneos, selectedTorneoId]
+  );
+
+  const activeTorneoId = activeTorneo?.id ?? '';
 
   const categorias = useMemo(
     () => data.categorias.filter((c) => c.torneo_id === activeTorneoId),
     [data.categorias, activeTorneoId]
   );
 
-  const activeCategoriaId =
-    categorias.find((c) => c.id === selectedCategoriaId)?.id ?? categorias[0]?.id ?? '';
+  const activeCategoria = useMemo(
+    () => categorias.find((c) => c.id === selectedCategoriaId) ?? categorias[0] ?? null,
+    [categorias, selectedCategoriaId]
+  );
+
+  const activeCategoriaId = activeCategoria?.id ?? '';
+
+  const copasPlayoff = useMemo(
+    () => activeCategoria?.copas_playoff ?? {},
+    [activeCategoria]
+  );
+
+  const copaEntries = useMemo(() => Object.entries(copasPlayoff), [copasPlayoff]);
 
   const zonas = useMemo(
     () => data.zonas.filter((z) => z.categoria_id === activeCategoriaId),
@@ -169,17 +208,85 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     [partidosCategoria]
   );
 
-  const playoffGroupedByFase = useMemo(() => {
-    const groups: Array<{ fase: PlayoffFase; label: string; matches: Partido[] }> = [];
+  const playoffGroupedByCopa = useMemo(() => {
     const displayOrder: PlayoffFase[] = ['octavos', 'cuartos', 'semis', 'final', 'tercer_puesto'];
-    for (const fase of displayOrder) {
-      const matches = playoffPartidos.filter((p) => p.fase === fase);
-      if (matches.length > 0) {
-        groups.push({ fase, label: PLAYOFF_FASE_CONFIG[fase].label, matches });
-      }
+    const knownKeys = copaEntries.map(([k]) => k);
+    const extraKeys = Array.from(
+      new Set(
+        playoffPartidos
+          .map((p) => p.copa_id ?? '')
+          .filter((k) => !knownKeys.includes(k))
+      )
+    );
+    const orderedKeys = [...knownKeys, ...extraKeys];
+
+    return orderedKeys
+      .map((copaKey) => {
+        const matchesInCopa = playoffPartidos.filter((p) => (p.copa_id ?? '') === copaKey);
+        if (matchesInCopa.length === 0) return null;
+        const fases = displayOrder
+          .map((fase) => {
+            const matches = matchesInCopa.filter((p) => p.fase === fase);
+            return matches.length > 0
+              ? { fase, label: PLAYOFF_FASE_CONFIG[fase].label, matches }
+              : null;
+          })
+          .filter((g): g is { fase: PlayoffFase; label: string; matches: Partido[] } => g !== null);
+
+        return {
+          copaId: copaKey,
+          copaLabel: (copaKey && copasPlayoff[copaKey]) || (copaKey ? `Copa ${copaKey}` : 'Playoffs'),
+          totalMatches: matchesInCopa.length,
+          fases,
+        };
+      })
+      .filter(
+        (
+          g
+        ): g is {
+          copaId: string;
+          copaLabel: string;
+          totalMatches: number;
+          fases: Array<{ fase: PlayoffFase; label: string; matches: Partido[] }>;
+        } => g !== null
+      );
+  }, [copaEntries, copasPlayoff, playoffPartidos]);
+
+  const qualifiersByZone = useMemo(() => {
+    if (!activeCategoriaId || !activeTorneo) return [];
+    const scoring = {
+      pts_victoria: activeTorneo.pts_victoria,
+      pts_derrota: activeTorneo.pts_derrota,
+      pts_wo: activeTorneo.pts_wo,
+    };
+    if (zonas.length === 0) {
+      return [
+        {
+          id: 'general',
+          nombre: 'Tabla General',
+          rows: calculateStandings({
+            inscripciones: data.inscripciones,
+            equipos: data.equipos,
+            partidos: data.partidos,
+            scoring,
+            categoriaId: activeCategoriaId,
+          }),
+        },
+      ];
     }
-    return groups;
-  }, [playoffPartidos]);
+    return zonas.map((z) => ({
+      id: z.id,
+      nombre: z.nombre,
+      rows: calculateStandings({
+        inscripciones: data.inscripciones,
+        equipos: data.equipos,
+        partidos: data.partidos,
+        scoring,
+        categoriaId: activeCategoriaId,
+        zonaId: z.id,
+      }),
+    }));
+  }, [activeCategoriaId, activeTorneo, zonas, data.inscripciones, data.equipos, data.partidos]);
 
   const getTeamName = (inscripcionId: string) => {
     const ins = inscripcionMap.get(inscripcionId);
@@ -187,10 +294,14 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
     return equipoMap.get(ins.equipo_id)?.nombre ?? 'Equipo';
   };
 
-  const getFirstAvailableSlot = (fase: PlayoffFase, excludeId?: string): number => {
+  const getFirstAvailableSlot = (
+    copaId: string,
+    fase: PlayoffFase,
+    excludeId?: string
+  ): number => {
     const maxSlots = PLAYOFF_FASE_CONFIG[fase].maxSlots;
     for (let slot = 1; slot <= maxSlots; slot += 1) {
-      if (!checkPlayoffSlotConflict(playoffPartidos, fase, slot, excludeId)) {
+      if (!checkPlayoffSlotConflict(playoffPartidos, copaId, fase, slot, excludeId)) {
         return slot;
       }
     }
@@ -199,13 +310,15 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
 
   const openCreateMatch = () => {
     if (sectionMode === 'playoffs') {
+      const defaultCopa = copaEntries[0]?.[0] ?? '';
       const defaultFase: PlayoffFase = 'semis';
-      const freeSlot = getFirstAvailableSlot(defaultFase);
+      const freeSlot = defaultCopa ? getFirstAvailableSlot(defaultCopa, defaultFase) : 1;
       setMatchForm({
         id: '',
         mode: 'playoffs',
         zona_id: '',
         numero_fecha: PLAYOFF_FASE_CONFIG[defaultFase].roundOrder,
+        copa_id: defaultCopa,
         playoff_fase: defaultFase,
         orden_llave: freeSlot,
         local_id: inscripciones[0]?.id ?? '',
@@ -223,6 +336,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         mode: 'regular',
         zona_id: zonas[0]?.id ?? '',
         numero_fecha: nextFecha,
+        copa_id: '',
         playoff_fase: 'semis',
         orden_llave: 1,
         local_id: inscripciones[0]?.id ?? '',
@@ -242,6 +356,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       mode: isPlayoffFase(p.fase) ? 'playoffs' : 'regular',
       zona_id: p.zona_id ?? '',
       numero_fecha: p.numero_fecha,
+      copa_id: p.copa_id ?? copaEntries[0]?.[0] ?? '',
       playoff_fase: playoffFase,
       orden_llave: isPlayoffFase(p.fase) ? (p.orden_llave ?? 1) : 1,
       local_id: p.local_id,
@@ -254,9 +369,10 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   };
 
   const currentSlotConflict = useMemo(() => {
-    if (!showMatchForm || matchForm.mode !== 'playoffs') return null;
+    if (!showMatchForm || matchForm.mode !== 'playoffs' || !matchForm.copa_id) return null;
     return checkPlayoffSlotConflict(
       playoffPartidos,
+      matchForm.copa_id,
       matchForm.playoff_fase,
       matchForm.orden_llave,
       matchForm.id || undefined
@@ -266,6 +382,13 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   const handleSaveMatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCategoriaId || !activeTorneoId) return;
+    if (matchForm.mode === 'playoffs' && !matchForm.copa_id) {
+      setFeedback({
+        type: 'err',
+        text: 'Seleccioná una copa de playoff (o creá una copa en Torneos, Categorías y Zonas).',
+      });
+      return;
+    }
     if (matchForm.mode === 'playoffs' && currentSlotConflict) {
       setFeedback({
         type: 'err',
@@ -289,6 +412,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
           categoria_id: activeCategoriaId,
           zona_id: isPO ? null : matchForm.zona_id || null,
           fase,
+          copa_id: isPO ? matchForm.copa_id : null,
           numero_fecha: isPO
             ? PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].roundOrder
             : Number(matchForm.numero_fecha),
@@ -355,7 +479,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       useScorers: false,
       loadingStats: true,
       existingStats: [],
-      playerPoints: {},
+      playerStats: {},
       localRoster: cachedLocal ?? [],
       visitanteRoster: cachedVisit ?? [],
     });
@@ -371,9 +495,16 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
           [p.local_id]: localRows,
           [p.visitante_id]: visitRows,
         }));
-        const pointsMap: Record<string, string> = {};
+        const statsMap: Record<string, PlayerStatDraft> = {};
         for (const s of stats) {
-          pointsMap[s.jugador_id] = String(s.puntos);
+          statsMap[s.jugador_id] = {
+            puntos: String(s.puntos),
+            rebotes: String(s.rebotes ?? 0),
+            asistencias: String(s.asistencias ?? 0),
+            robos: String(s.robos ?? 0),
+            tapones: String(s.tapones ?? 0),
+            valoracion: String(s.valoracion ?? 0),
+          };
         }
         setResultModal((prev) => {
           if (!prev || prev.partido.id !== p.id) return prev;
@@ -381,7 +512,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             ...prev,
             loadingStats: false,
             existingStats: stats,
-            playerPoints: pointsMap,
+            playerStats: statsMap,
             localRoster: localRows,
             visitanteRoster: visitRows,
             useScorers: stats.length > 0 ? true : prev.useScorers,
@@ -467,7 +598,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       return;
     }
 
-    // Validate optional per-player points if enabled on a finalizado match
+    // Validate optional 6-column per-player stats if enabled on a finalizado match
     const scorerEntries: PublicStatLine[] = [];
     if (estado === 'finalizado' && resultModal.useScorers) {
       const localIns = inscripcionMap.get(partido.local_id);
@@ -496,24 +627,37 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         }
       }
 
-      for (const [jugadorId, rawVal] of Object.entries(resultModal.playerPoints)) {
-        const trimmed = rawVal.trim();
-        if (trimmed === '') continue;
-        const parsed = Number(trimmed);
+      for (const [jugadorId, draft] of Object.entries(resultModal.playerStats)) {
+        const hasAnyValue = LEADER_STAT_KEYS.some((k) => (draft[k] ?? '').trim() !== '');
+        if (!hasAnyValue) continue;
         const meta = rosterByJugador.get(jugadorId);
         if (!meta) continue;
-        if (!isValidPlayerPoints(parsed)) {
-          setResultError(
-            `Puntos inválidos para ${meta.nombre}: ingresá un entero entre 0 y ${MAX_PLAYER_MATCH_POINTS}.`
-          );
+
+        const parsedValues = {} as Record<LeaderStatKey, number>;
+        for (const key of LEADER_STAT_KEYS) {
+          const raw = (draft[key] ?? '').trim();
+          const num = raw === '' ? 0 : Number(raw);
+          if (!isValidPlayerStatValue(key, num)) {
+            const cfg = LEADER_STAT_CONFIG[key];
+            setResultError(
+              `${cfg.label} inválidos para ${meta.nombre}: ingresá un entero entre ${cfg.min} y ${cfg.max}.`
+            );
+            return;
+          }
+          parsedValues[key] = num;
+        }
+
+        if (!isValidPlayerStatLine(parsedValues)) {
+          setResultError(`Estadísticas inválidas para ${meta.nombre}.`);
           return;
         }
+
         scorerEntries.push({
           jugador_id: jugadorId,
           nombre_completo: meta.nombre,
           dorsal: meta.dorsal,
           equipo_id: meta.equipo_id,
-          puntos: parsed,
+          ...parsedValues,
         });
       }
     }
@@ -597,7 +741,9 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       >
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span className="font-bold text-slate-800">{formatPartidoFaseLabel(p)}</span>
+            <span className="font-bold text-slate-800">
+              {formatPartidoFaseLabel(p, copasPlayoff)}
+            </span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{formatMatchDateTime(p.fecha_hora)}</span>
             <span aria-hidden="true">·</span>
@@ -795,12 +941,83 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
           </div>
 
           {sectionMode === 'playoffs' && (
-            <div className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-              <Info className="w-3.5 h-3.5 text-orange-600 shrink-0" />
-              <span>Los cruces de Playoffs no modifican la tabla de Fase Regular.</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                <Info className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                <span>Los cruces de Playoffs no modifican la tabla de Fase Regular.</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQualifiersHelper((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold hover:bg-amber-100 transition-colors"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                Ayuda de clasificados
+                {showQualifiersHelper ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
             </div>
           )}
         </div>
+
+        {/* Collapsible Read-Only Qualifiers Helper (0 extra Firestore reads) */}
+        {sectionMode === 'playoffs' && showQualifiersHelper && (
+          <div className="pt-3 border-t border-slate-100 space-y-3">
+            <p className="text-xs text-slate-600">
+              Posiciones actuales de Fase Regular (solo lectura).{' '}
+              <strong className="text-slate-800">
+                Sugerencia: 1° y 2° de cada zona → Copa de Oro; 3° y 4° → Copa de Plata.
+              </strong>
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {qualifiersByZone.map((zGroup) => (
+                <div
+                  key={zGroup.id}
+                  className="rounded-xl bg-slate-50 border border-slate-200 overflow-hidden"
+                >
+                  <div className="px-3 py-2 bg-white border-b border-slate-200 text-xs font-bold text-slate-800">
+                    {zGroup.nombre}
+                  </div>
+                  {zGroup.rows.length === 0 ? (
+                    <div className="p-3 text-xs text-slate-500">Sin equipos inscriptos.</div>
+                  ) : (
+                    <ol className="divide-y divide-slate-200/70">
+                      {zGroup.rows.map((row) => (
+                        <li
+                          key={row.inscripcion_id}
+                          className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`font-mono font-bold tabular-nums w-5 ${
+                                row.posicion <= 2
+                                  ? 'text-amber-700'
+                                  : row.posicion <= 4
+                                    ? 'text-slate-700'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {row.posicion}°
+                            </span>
+                            <span className="font-semibold text-slate-900 truncate">
+                              {row.equipo_nombre}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
+                            {row.pts} pts · DIF {row.dif > 0 ? `+${row.dif}` : row.dif}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Create/Edit Match Form */}
@@ -833,6 +1050,44 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             {matchForm.mode === 'playoffs' ? (
               <>
                 <div>
+                  <label htmlFor="m-copa" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Copa de Playoff *
+                  </label>
+                  <select
+                    id="m-copa"
+                    required
+                    disabled={Boolean(matchForm.id) || copaEntries.length === 0}
+                    value={matchForm.copa_id}
+                    onChange={(e) => {
+                      const nextCopa = e.target.value;
+                      const freeSlot = nextCopa
+                        ? getFirstAvailableSlot(
+                            nextCopa,
+                            matchForm.playoff_fase,
+                            matchForm.id || undefined
+                          )
+                        : 1;
+                      setMatchForm((p) => ({
+                        ...p,
+                        copa_id: nextCopa,
+                        orden_llave: freeSlot,
+                      }));
+                    }}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white font-semibold disabled:bg-slate-100"
+                  >
+                    {copaEntries.length === 0 ? (
+                      <option value="">Sin copas configuradas</option>
+                    ) : (
+                      copaEntries.map(([cId, cName]) => (
+                        <option key={cId} value={cId}>
+                          {cName}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                <div>
                   <label htmlFor="m-fase" className="block text-xs font-semibold text-slate-700 mb-1">
                     Instancia de Playoff *
                   </label>
@@ -841,7 +1096,13 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                     value={matchForm.playoff_fase}
                     onChange={(e) => {
                       const nextFase = e.target.value as PlayoffFase;
-                      const freeSlot = getFirstAvailableSlot(nextFase, matchForm.id || undefined);
+                      const freeSlot = matchForm.copa_id
+                        ? getFirstAvailableSlot(
+                            matchForm.copa_id,
+                            nextFase,
+                            matchForm.id || undefined
+                          )
+                        : 1;
                       setMatchForm((p) => ({
                         ...p,
                         playoff_fase: nextFase,
@@ -874,12 +1135,15 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                       { length: PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].maxSlots },
                       (_, idx) => idx + 1
                     ).map((slot) => {
-                      const occupied = checkPlayoffSlotConflict(
-                        playoffPartidos,
-                        matchForm.playoff_fase,
-                        slot,
-                        matchForm.id || undefined
-                      );
+                      const occupied = matchForm.copa_id
+                        ? checkPlayoffSlotConflict(
+                            playoffPartidos,
+                            matchForm.copa_id,
+                            matchForm.playoff_fase,
+                            slot,
+                            matchForm.id || undefined
+                          )
+                        : null;
                       const slotLabel =
                         PLAYOFF_FASE_CONFIG[matchForm.playoff_fase].maxSlots === 1
                           ? 'Partido único (#1)'
@@ -1007,13 +1271,23 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             </div>
           </div>
 
+          {matchForm.mode === 'playoffs' && copaEntries.length === 0 && (
+            <div
+              role="alert"
+              className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900"
+            >
+              Esta categoría no tiene copas de playoff configuradas. Editá la categoría en{' '}
+              <strong>Torneos y Zonas</strong> para agregar al menos una copa (ej. Copa de Oro).
+            </div>
+          )}
+
           {currentSlotConflict && (
             <div
               role="alert"
               className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900"
             >
               Esa llave ya está ocupada por {getTeamName(currentSlotConflict.local_id)} vs{' '}
-              {getTeamName(currentSlotConflict.visitante_id)}. Cada categoría y fase admite un único
+              {getTeamName(currentSlotConflict.visitante_id)}. Cada copa y fase admite un único
               cruce por orden de llave.
             </div>
           )}
@@ -1028,7 +1302,11 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             </button>
             <button
               type="submit"
-              disabled={saving || Boolean(currentSlotConflict)}
+              disabled={
+                saving ||
+                Boolean(currentSlotConflict) ||
+                (matchForm.mode === 'playoffs' && !matchForm.copa_id)
+              }
               className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
             >
               {saving
@@ -1054,34 +1332,57 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
             <div className="divide-y divide-slate-100">{regularPartidos.map(renderMatchRow)}</div>
           )}
         </div>
-      ) : playoffGroupedByFase.length === 0 ? (
+      ) : playoffGroupedByCopa.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
           <GitBranch className="w-8 h-8 text-slate-300 mx-auto" />
           <h2 className="text-lg font-bold text-slate-900">Todavía no hay cruces de Playoffs</h2>
           <p className="text-sm text-slate-500 max-w-md mx-auto">
             {inscripciones.length < 2
               ? 'Necesitás al menos 2 equipos aprobados en la categoría para armar llaves eliminatorias.'
-              : 'Usá el botón "Nuevo Cruce de Playoff" para programar Octavos, Cuartos, Semifinales, 3er Puesto o Final.'}
+              : 'Usá el botón "Nuevo Cruce de Playoff" para programar Octavos, Cuartos, Semifinales, 3er Puesto o Final por Copa.'}
           </p>
         </div>
       ) : (
-        <div className="space-y-4">
-          {playoffGroupedByFase.map((group) => (
-            <section
-              key={group.fase}
-              className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
-            >
-              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                <h2 className="font-display text-lg font-bold text-slate-900 tracking-tight">
-                  {group.label}
+        <div className="space-y-6">
+          {playoffGroupedByCopa.map((copaGroup) => (
+            <div key={copaGroup.copaId || 'default'} className="space-y-3">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="font-display text-xl font-bold text-slate-950 tracking-tight flex items-center gap-2">
+                  <Trophy
+                    className={`w-5 h-5 ${
+                      copaGroup.copaId === 'oro' ? 'text-amber-500' : 'text-slate-500'
+                    }`}
+                  />
+                  {copaGroup.copaLabel}
                 </h2>
                 <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                  {group.matches.length} / {PLAYOFF_FASE_CONFIG[group.fase].maxSlots}{' '}
-                  {PLAYOFF_FASE_CONFIG[group.fase].maxSlots === 1 ? 'partido' : 'llaves'}
+                  {copaGroup.totalMatches}{' '}
+                  {copaGroup.totalMatches === 1 ? 'cruce' : 'cruces'}
                 </span>
               </div>
-              <div className="divide-y divide-slate-100">{group.matches.map(renderMatchRow)}</div>
-            </section>
+
+              <div className="space-y-3">
+                {copaGroup.fases.map((group) => (
+                  <section
+                    key={`${copaGroup.copaId}:${group.fase}`}
+                    className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
+                  >
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                      <h3 className="font-display text-base font-bold text-slate-900 tracking-tight">
+                        {group.label}
+                      </h3>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                        {group.matches.length} / {PLAYOFF_FASE_CONFIG[group.fase].maxSlots}{' '}
+                        {PLAYOFF_FASE_CONFIG[group.fase].maxSlots === 1 ? 'partido' : 'llaves'}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {group.matches.map(renderMatchRow)}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            </div>
           ))}
         </div>
       )}
@@ -1096,7 +1397,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         >
           <form
             onSubmit={handleSaveResult}
-            className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto"
+            className="bg-white border border-slate-200 rounded-2xl max-w-4xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
@@ -1104,7 +1405,8 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                   Resultado del Partido
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {formatPartidoFaseLabel(resultModal.partido)} · {resultModal.partido.cancha}
+                  {formatPartidoFaseLabel(resultModal.partido, copasPlayoff)} ·{' '}
+                  {resultModal.partido.cancha}
                 </p>
               </div>
               <button
@@ -1283,7 +1585,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                       </div>
                     )}
 
-                    {/* Optional Per-Player Points Section (Goleadores) */}
+                    {/* Optional Per-Player 6-Stat Boxscore Section (Líderes) */}
                     <div className="pt-3 border-t border-slate-100 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -1298,16 +1600,16 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                             className="w-4 h-4 rounded accent-orange-600"
                           />
                           <span className="text-xs font-semibold text-slate-700">
-                            Cargar puntos por jugador — Goleadores (opcional)
+                            Cargar estadísticas por jugador — PTS, REB, AST, ROB, TAP, VAL (opcional)
                           </span>
                         </label>
                         {resultModal.loadingStats && (
-                          <span className="text-[11px] text-slate-400">Cargando puntos...</span>
+                          <span className="text-[11px] text-slate-400">Cargando estadísticas...</span>
                         )}
                       </div>
 
                       {resultModal.useScorers && (() => {
-                        const renderTeamPointsEditor = (
+                        const renderTeamStatsEditor = (
                           inscripcionId: string,
                           sourceRoster: PlantelJugador[],
                           sideLabel: string,
@@ -1321,7 +1623,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                                 a.nombre_completo.localeCompare(b.nombre_completo, 'es')
                             );
                           const enteredSum = roster.reduce((acc, pl) => {
-                            const raw = resultModal.playerPoints[pl.jugador_id]?.trim() ?? '';
+                            const raw = resultModal.playerStats[pl.jugador_id]?.puntos?.trim() ?? '';
                             if (raw === '') return acc;
                             const num = Number(raw);
                             return Number.isInteger(num) && num >= 0 ? acc + num : acc;
@@ -1345,8 +1647,8 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                                         : 'text-slate-500'
                                   }`}
                                 >
-                                  Suma: {enteredSum}
-                                  {hasTarget ? ` / ${targetScore}` : ''} pts
+                                  Suma PTS: {enteredSum}
+                                  {hasTarget ? ` / ${targetScore}` : ''}
                                 </span>
                               </div>
 
@@ -1355,71 +1657,103 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
                                   Sin jugadores habilitados en el plantel.
                                 </div>
                               ) : (
-                                <ul className="divide-y divide-slate-200/70 max-h-56 overflow-y-auto">
-                                  {roster.map((pl) => (
-                                    <li
-                                      key={pl.id}
-                                      className="px-3 py-1.5 flex items-center justify-between gap-2"
-                                    >
-                                      <div className="flex items-center gap-1.5 min-w-0">
-                                        <span className="font-mono text-[11px] font-bold text-slate-500 w-6 tabular-nums shrink-0">
-                                          #{pl.dorsal}
-                                        </span>
-                                        <span className="text-xs font-medium text-slate-800 truncate">
-                                          {pl.nombre_completo}
-                                        </span>
-                                        {pl.es_confederado && <ConfBadge />}
-                                      </div>
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={MAX_PLAYER_MATCH_POINTS}
-                                        step={1}
-                                        placeholder="—"
-                                        aria-label={`Puntos de ${pl.nombre_completo}`}
-                                        value={resultModal.playerPoints[pl.jugador_id] ?? ''}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setResultModal((prev) =>
-                                            prev
-                                              ? {
-                                                  ...prev,
-                                                  playerPoints: {
-                                                    ...prev.playerPoints,
-                                                    [pl.jugador_id]: val,
-                                                  },
-                                                }
-                                              : null
-                                          );
-                                        }}
-                                        className="w-16 px-2 py-1 rounded-lg bg-white border border-slate-200 font-mono text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-600 shrink-0"
-                                      />
-                                    </li>
-                                  ))}
-                                </ul>
+                                <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                                  <table className="w-full text-left border-collapse text-xs">
+                                    <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-[10px] font-bold text-slate-600 uppercase">
+                                      <tr>
+                                        <th className="py-1.5 pl-3 pr-1.5 w-10">#</th>
+                                        <th className="py-1.5 px-1.5 min-w-[140px]">Jugador</th>
+                                        {LEADER_STAT_KEYS.map((key) => (
+                                          <th
+                                            key={key}
+                                            className="py-1.5 px-1 text-center w-14"
+                                            title={LEADER_STAT_CONFIG[key].label}
+                                          >
+                                            {LEADER_STAT_CONFIG[key].shortLabel}
+                                          </th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-200/70">
+                                      {roster.map((pl) => {
+                                        const draft =
+                                          resultModal.playerStats[pl.jugador_id] ?? EMPTY_STAT_DRAFT;
+                                        return (
+                                          <tr key={pl.id} className="hover:bg-white/80">
+                                            <td className="py-1.5 pl-3 pr-1.5 font-mono text-[11px] font-bold text-slate-500 tabular-nums">
+                                              #{pl.dorsal}
+                                            </td>
+                                            <td className="py-1.5 px-1.5">
+                                              <div className="flex items-center gap-1.5 min-w-0">
+                                                <span className="font-medium text-slate-800 truncate max-w-[160px]">
+                                                  {pl.nombre_completo}
+                                                </span>
+                                                {pl.es_confederado && <ConfBadge />}
+                                              </div>
+                                            </td>
+                                            {LEADER_STAT_KEYS.map((key) => {
+                                              const cfg = LEADER_STAT_CONFIG[key];
+                                              return (
+                                                <td key={key} className="py-1 px-1">
+                                                  <input
+                                                    type="number"
+                                                    min={cfg.min}
+                                                    max={cfg.max}
+                                                    step={1}
+                                                    placeholder="—"
+                                                    aria-label={`${cfg.label} de ${pl.nombre_completo}`}
+                                                    value={draft[key]}
+                                                    onChange={(e) => {
+                                                      const val = e.target.value;
+                                                      setResultModal((prev) => {
+                                                        if (!prev) return null;
+                                                        const prevDraft =
+                                                          prev.playerStats[pl.jugador_id] ??
+                                                          EMPTY_STAT_DRAFT;
+                                                        return {
+                                                          ...prev,
+                                                          playerStats: {
+                                                            ...prev.playerStats,
+                                                            [pl.jugador_id]: {
+                                                              ...prevDraft,
+                                                              [key]: val,
+                                                            },
+                                                          },
+                                                        };
+                                                      });
+                                                    }}
+                                                    className="w-12 px-1.5 py-1 rounded-lg bg-white border border-slate-200 font-mono text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-600"
+                                                  />
+                                                </td>
+                                              );
+                                            })}
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
                               )}
                             </div>
                           );
                         };
 
                         return (
-                          <div className="space-y-2">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                              {renderTeamPointsEditor(
-                                resultModal.partido.local_id,
-                                resultModal.localRoster,
-                                'Local',
-                                resultModal.puntos_local
-                              )}
-                              {renderTeamPointsEditor(
-                                resultModal.partido.visitante_id,
-                                resultModal.visitanteRoster,
-                                'Visit.',
-                                resultModal.puntos_visitante
-                              )}
-                            </div>
+                          <div className="space-y-3">
+                            {renderTeamStatsEditor(
+                              resultModal.partido.local_id,
+                              resultModal.localRoster,
+                              'Local',
+                              resultModal.puntos_local
+                            )}
+                            {renderTeamStatsEditor(
+                              resultModal.partido.visitante_id,
+                              resultModal.visitanteRoster,
+                              'Visit.',
+                              resultModal.puntos_visitante
+                            )}
                             <p className="text-[11px] text-slate-500">
-                              Dejá vacío si no jugó o no querés registrar su planilla. Ingresá 0 si jugó sin anotar (cuenta como PJ).
+                              Dejá toda la fila vacía si el jugador no participó. Si completás al menos una columna, las celdas vacías se guardan como 0 (cuenta como PJ). VAL admite negativos (-50 a 200).
                             </p>
                           </div>
                         );

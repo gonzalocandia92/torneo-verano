@@ -52,28 +52,39 @@ export const StandingsView: React.FC<StandingsViewProps> = ({
           </h2>
           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
             Sistema FIBA ({torneo.pts_victoria} victoria · {torneo.pts_derrota} derrota ·{' '}
-            {torneo.pts_wo} W.O.) · Desempate: PTS → DIF → PF → Resultado directo
+            {torneo.pts_wo} W.O.) · Desempate recursivo FIBA: PTS → Mini-tabla (PTS / DIF / PF) → DIF general → PF
           </p>
         </div>
 
         {zonas.length > 1 && (
           <div className="flex items-center gap-1.5 overflow-x-auto" role="tablist" aria-label="Zonas">
-            {zonas.map((z) => (
-              <button
-                key={z.id}
-                type="button"
-                role="tab"
-                aria-selected={activeZonaId === z.id}
-                onClick={() => setSelectedZonaId(z.id)}
-                className={`px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                  activeZonaId === z.id
-                    ? 'bg-orange-600 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
-                }`}
-              >
-                {z.nombre}
-              </button>
-            ))}
+            {zonas.map((z) => {
+              const active = activeZonaId === z.id;
+              return (
+                <button
+                  key={z.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedZonaId(z.id)}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--color-primario)',
+                          color: 'var(--color-primario-fg)',
+                        }
+                      : undefined
+                  }
+                  className={`px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? ''
+                      : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  {z.nombre}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -91,7 +102,13 @@ export const StandingsView: React.FC<StandingsViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                <tr
+                  className="text-[11px] font-semibold uppercase tracking-wider"
+                  style={{
+                    backgroundColor: 'var(--color-secundario)',
+                    color: 'var(--color-secundario-fg)',
+                  }}
+                >
                   <th scope="col" className="py-3 pl-3 sm:pl-4 pr-1.5 w-8 text-center">
                     #
                   </th>
@@ -116,7 +133,7 @@ export const StandingsView: React.FC<StandingsViewProps> = ({
                   <th scope="col" className="py-3 px-1.5 sm:px-2 text-right tabular-nums">
                     DIF
                   </th>
-                  <th scope="col" className="py-3 pl-1.5 sm:pl-2 pr-3 sm:pr-4 text-right tabular-nums text-slate-900">
+                  <th scope="col" className="py-3 pl-1.5 sm:pl-2 pr-3 sm:pr-4 text-right tabular-nums font-bold">
                     PTS
                   </th>
                 </tr>

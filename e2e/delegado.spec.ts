@@ -56,10 +56,11 @@ test('delegado invitado: onboarding, solo ve su plantel y gestiona jugadores', a
   const page = await openAs(browser, '/delegado', DELEGATE_EMAIL);
   await expect(page.getByText('Club Regatas').first()).toBeVisible({ timeout: 20_000 });
 
-  // Sees its own roster, never the rival's.
+  // Sees its own roster and quota counter, never the rival's.
   await expect(page.getByText('Fernández').first()).toBeVisible();
   await expect(page.getByText('Díaz')).toHaveCount(0);
   await expect(page.getByText('Lista de Buena Fe abierta')).toBeVisible();
+  await expect(page.getByText(/Jugadores inscriptos:/i)).toBeVisible();
 
   // Add a brand-new player.
   await page.locator('#del-pl-dni').fill('45000111');
@@ -87,6 +88,12 @@ test('delegado invitado: onboarding, solo ve su plantel y gestiona jugadores', a
   await page.getByText('Es Confederado').click();
   await page.getByRole('button', { name: 'Guardar Cambios' }).click();
   await expect(page.getByText('Datos del jugador actualizados')).toBeVisible({ timeout: 15_000 });
+
+  // Edit team profile in "Mi equipo" tab.
+  await page.getByRole('button', { name: /Mi equipo/i }).click();
+  await page.locator('#del-eq-descripcion').fill('Club histórico del verano actualizado por delegado.');
+  await page.getByRole('button', { name: 'Guardar Perfil del Equipo' }).click();
+  await expect(page.getByText(/Perfil de tu equipo actualizado/i)).toBeVisible({ timeout: 15_000 });
 
   await page.context().close();
 });

@@ -71,13 +71,15 @@ test.describe.serial('admin: flujos completos', () => {
     await expect(admin.getByText('W.O.', { exact: false }).first()).toBeVisible();
   });
 
-  test('goleadores: carga puntos por jugador en un partido finalizado', async () => {
+  test('estadísticas: carga puntos y rebotes por jugador en un partido finalizado', async () => {
     await admin.getByRole('button', { name: 'Editar Resultado' }).first().click();
     const dialog = admin.getByRole('dialog', { name: /Cargar resultado/i });
-    await dialog.getByText(/Cargar puntos por jugador/i).click();
-    const first = dialog.locator('input[aria-label^="Puntos de "]').first();
-    await expect(first).toBeVisible({ timeout: 10_000 });
-    await first.fill('12');
+    await dialog.getByText(/Cargar estadísticas por jugador/i).click();
+    const firstPts = dialog.locator('input[aria-label^="Puntos de "]').first();
+    await expect(firstPts).toBeVisible({ timeout: 10_000 });
+    await firstPts.fill('12');
+    const firstReb = dialog.locator('input[aria-label^="Rebotes de "]').first();
+    await firstReb.fill('6');
     await dialog.getByRole('button', { name: 'Guardar Resultado' }).click();
     await expect(admin.getByText(/Resultado guardado/i)).toBeVisible({ timeout: 15_000 });
   });
@@ -97,16 +99,19 @@ test.describe.serial('admin: flujos completos', () => {
     await admin.keyboard.press('Escape');
   });
 
-  test('playoffs: crea un cruce y bloquea una llave ocupada', async () => {
+  test('playoffs: crea un cruce por copa y bloquea una llave ocupada en la misma copa', async () => {
     await admin.getByRole('tab', { name: /Playoffs/ }).click();
     await admin.getByRole('button', { name: 'Nuevo Cruce de Playoff' }).click();
+    await admin.locator('#m-copa').selectOption('oro');
+    await admin.locator('#m-fase').selectOption('final');
     await admin.locator('#m-local').selectOption({ index: 1 });
     await admin.locator('#m-visit').selectOption({ index: 2 });
     await admin.getByRole('button', { name: 'Guardar Cruce' }).click();
     await expect(admin.getByText('Cruce de Playoff agregado')).toBeVisible({ timeout: 15_000 });
 
     await admin.getByRole('button', { name: 'Nuevo Cruce de Playoff' }).click();
-    await admin.locator('#m-fase').selectOption('semis');
+    await admin.locator('#m-copa').selectOption('oro');
+    await admin.locator('#m-fase').selectOption('final');
     await admin.locator('#m-llave').selectOption('1');
     await admin.locator('#m-local').selectOption({ index: 3 });
     await admin.locator('#m-visit').selectOption({ index: 4 });
@@ -114,14 +119,14 @@ test.describe.serial('admin: flujos completos', () => {
     await expect(admin.getByRole('button', { name: 'Guardar Cruce' })).toBeDisabled();
   });
 
-  test('público: ve tabla, playoffs y goleadores, sin DNI en ninguna pestaña', async ({ browser }) => {
+  test('público: ve tabla, playoffs y líderes, sin DNI en ninguna pestaña', async ({ browser }) => {
     const ctx = await (browser as Browser).newContext();
     const pub = await ctx.newPage();
     await pub.goto('/');
     await expect(pub.getByText('Club Regatas').locator('visible=true').first()).toBeVisible({
       timeout: 20_000,
     });
-    for (const tab of ['Posiciones', 'Playoffs', 'Goleadores', 'Equipos', 'Fixture']) {
+    for (const tab of ['Posiciones', 'Playoffs', 'Líderes', 'Equipos', 'Fixture']) {
       await pub
         .getByRole('button', { name: tab, exact: true })
         .locator('visible=true')

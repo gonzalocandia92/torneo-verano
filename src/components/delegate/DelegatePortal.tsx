@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   Check,
   Clock,
@@ -8,12 +9,14 @@ import {
   Lock,
   LogOut,
   Pencil,
+  Shield,
   Trash2,
   Trophy,
   UserPlus,
   Users,
 } from 'lucide-react';
 import type {
+  Equipo,
   Partido,
   PlantelJugador,
   PlantelJugadorPrivado,
@@ -29,6 +32,7 @@ import { formatPartidoFaseLabel, isPlayoffFase } from '../../domain/playoffs';
 import { useAuth } from '../../context/AuthContext';
 import {
   delegateAddOrUpdatePlantelJugador,
+  delegateUpdateEquipoProfile,
   fetchPlantelesByInscripcion,
   fetchPlantelesPrivadoForEquipo,
   removePlantelJugador,
@@ -46,6 +50,7 @@ import { MatchSheetModal } from '../shared/MatchSheetModal';
 interface DelegatePortalProps {
   data: PublicTournamentSnapshot;
   onExitToPublic: () => void;
+  onEquipoUpdated: (equipo: Equipo) => void;
 }
 
 const EMPTY_FORM = {
@@ -64,12 +69,13 @@ const EMPTY_FORM = {
 export const DelegatePortal: React.FC<DelegatePortalProps> = ({
   data,
   onExitToPublic,
+  onEquipoUpdated,
 }) => {
   const { user, profile, logout } = useAuth();
   const equipoId = profile?.equipo_id ?? '';
 
   const [selectedInscripcionId, setSelectedInscripcionId] = useState<string>('');
-  const [activeSubTab, setActiveSubTab] = useState<'plantel' | 'partidos'>('plantel');
+  const [activeSubTab, setActiveSubTab] = useState<'plantel' | 'partidos' | 'mi_equipo'>('plantel');
   const [sheetPartido, setSheetPartido] = useState<Partido | null>(null);
   const [privados, setPrivados] = useState<PlantelJugadorPrivado[]>([]);
   const [loadingPrivados, setLoadingPrivados] = useState(true);
@@ -82,6 +88,19 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
   const [saving, setSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // "Mi equipo" profile form state
+  const [teamProfileForm, setTeamProfileForm] = useState({
+    nombre: '',
+    nombre_corto: '',
+    escudo_url: '',
+    descripcion: '',
+  });
+  const [savingTeamProfile, setSavingTeamProfile] = useState(false);
+  const [teamProfileFeedback, setTeamProfileFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const loadPrivateRoster = useCallback(async () => {
     if (!equipoId) {
@@ -112,6 +131,16 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
     () => data.equipos.find((e) => e.id === equipoId) ?? null,
     [data.equipos, equipoId]
   );
+
+  useEffect(() => {
+    if (!myTeam) return;
+    setTeamProfileForm({
+      nombre: myTeam.nombre,
+      nombre_corto: myTeam.nombre_corto,
+      escudo_url: myTeam.escudo_url ?? '',
+      descripcion: myTeam.descripcion ?? '',
+    });
+  }, [myTeam]);
 
   const torneoMap = useMemo(() => new Map(data.torneos.map((t) => [t.id, t])), [data.torneos]);
   const categoriaMap = useMemo(
@@ -203,6 +232,16 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
 
   const deadlineIso = activeEntry?.torneo?.fecha_limite_lista ?? null;
   const isReadOnly = isRosterDeadlinePassed(deadlineIso);
+  const maxJugadoresPlantel =
+    activeEntry?.torneo?.max_jugadores_plantel !== null &&
+    activeEntry?.torneo?.max_jugadores_plantel !== undefined &&
+    activeEntry.torneo.max_jugadores_plantel > 0
+      ? activeEntry.torneo.max_jugadores_plantel
+      : null;
+  const isQuotaReached =
+    !form.isEdit &&
+    maxJugadoresPlantel !== null &&
+    activeRoster.length >= maxJugadoresPlantel;
   const confCount = useMemo(
     () => activeRoster.filter((p) => p.es_confederado).length,
     [activeRoster]
@@ -216,9 +255,39 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
     ]);
   }, [activeInscripcionId, loadRosterForInscripcion, loadPrivateRoster]);
 
+  const handleSaveTeamProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!myTeam) return;
+    setSavingTeamProfile(true);
+    setTeamProfileFeedback(null);
+    try {
+      const updated = await delegateUpdateEquipoProfile({
+        equipoId: myTeam.id,
+        nombre: teamProfileForm.nombre,
+        nombre_corto: teamProfileForm.nombre_corto,
+        escudo_url: teamProfileForm.escudo_url.trim() || null,
+        descripcion: teamProfileForm.descripcion.trim() || null,
+        color_primario: myTeam.color_primario,
+        existingEquipo: myTeam,
+      });
+      onEquipoUpdated(updated);
+      setTeamProfileFeedback({
+        type: 'ok',
+        text: 'Perfil de tu equipo actualizado. Ya se refleja en el Portal Público.',
+      });
+    } catch (err) {
+      setTeamProfileFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'No se pudo actualizar el perfil del equipo.',
+      });
+    } finally {
+      setSavingTeamProfile(false);
+    }
+  };
+
   const handleSubmitPlayer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeEntry || isReadOnly) return;
+    if (!activeEntry || isReadOnly || isQuotaReached) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -403,7 +472,223 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
           )}
         </section>
 
-        {myInscripciones.length === 0 ? (
+        {/* Sub-tab Switcher (Mi equipo is always accessible even with 0 inscriptions) */}
+        <div className="inline-flex flex-wrap p-1 bg-slate-200/70 rounded-xl gap-0.5">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('plantel')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap ${
+              activeSubTab === 'plantel'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Lista de Buena Fe ({activeRoster.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('partidos')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap ${
+              activeSubTab === 'partidos'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CalendarDays className="w-3.5 h-3.5" />
+            Partidos y Planillas ({myPartidos.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('mi_equipo')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap ${
+              activeSubTab === 'mi_equipo'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5" />
+            Mi equipo
+          </button>
+        </div>
+
+        {activeSubTab === 'mi_equipo' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <form
+              onSubmit={handleSaveTeamProfile}
+              className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+            >
+              <div className="border-b border-slate-100 pb-3">
+                <h2 className="text-xl font-bold text-slate-900">Perfil de Mi Equipo</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Personalizá el nombre, escudo y descripción visible en el Portal Público.
+                </p>
+              </div>
+
+              {teamProfileFeedback && (
+                <div
+                  role={teamProfileFeedback.type === 'err' ? 'alert' : 'status'}
+                  className={`px-4 py-3 rounded-xl text-sm font-medium border ${
+                    teamProfileFeedback.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {teamProfileFeedback.text}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="del-eq-nombre"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Nombre del equipo *
+                  </label>
+                  <input
+                    id="del-eq-nombre"
+                    type="text"
+                    required
+                    maxLength={100}
+                    value={teamProfileForm.nombre}
+                    onChange={(e) =>
+                      setTeamProfileForm((p) => ({ ...p, nombre: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="del-eq-corto"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Nombre corto (2–10 caracteres) *
+                  </label>
+                  <input
+                    id="del-eq-corto"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={10}
+                    value={teamProfileForm.nombre_corto}
+                    onChange={(e) =>
+                      setTeamProfileForm((p) => ({
+                        ...p,
+                        nombre_corto: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm uppercase focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                </div>
+
+                <div>
+                  <span className="block text-xs font-semibold text-slate-700 mb-1">
+                    Color institucional (solo organización)
+                  </span>
+                  <div className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 flex items-center gap-2.5 text-xs text-slate-600">
+                    <span
+                      className="w-5 h-5 rounded-md border border-slate-300 shrink-0"
+                      style={{ backgroundColor: myTeam?.color_primario ?? '#334155' }}
+                    />
+                    <span className="font-mono">{myTeam?.color_primario ?? '#334155'}</span>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="del-eq-escudo"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    URL del escudo (opcional, https://...)
+                  </label>
+                  <input
+                    id="del-eq-escudo"
+                    type="url"
+                    maxLength={500}
+                    value={teamProfileForm.escudo_url}
+                    onChange={(e) =>
+                      setTeamProfileForm((p) => ({ ...p, escudo_url: e.target.value }))
+                    }
+                    placeholder="https://..."
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <div className="flex items-center justify-between mb-1">
+                    <label
+                      htmlFor="del-eq-descripcion"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Descripción / reseña del equipo (opcional)
+                    </label>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {teamProfileForm.descripcion.length} / 300
+                    </span>
+                  </div>
+                  <textarea
+                    id="del-eq-descripcion"
+                    rows={3}
+                    maxLength={300}
+                    value={teamProfileForm.descripcion}
+                    onChange={(e) =>
+                      setTeamProfileForm((p) => ({ ...p, descripcion: e.target.value }))
+                    }
+                    placeholder="Historia del club, barrio, sede o mensaje para la hinchada..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-600 resize-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={savingTeamProfile || !myTeam}
+                  className="px-5 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 min-h-[44px]"
+                >
+                  {savingTeamProfile ? 'Guardando...' : 'Guardar Perfil del Equipo'}
+                </button>
+              </div>
+            </form>
+
+            {/* Live Public Preview */}
+            <aside className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                Vista previa pública
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <TeamAvatar
+                    nombre={teamProfileForm.nombre || myTeam?.nombre || 'Equipo'}
+                    nombreCorto={teamProfileForm.nombre_corto || myTeam?.nombre_corto || 'EQ'}
+                    colorPrimario={myTeam?.color_primario ?? '#334155'}
+                    escudoUrl={teamProfileForm.escudo_url.trim() || null}
+                    size="lg"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-display text-2xl font-bold text-slate-950 truncate">
+                      {teamProfileForm.nombre.trim() || 'Nombre del equipo'}
+                    </div>
+                    <div className="text-xs font-mono text-slate-500 uppercase">
+                      {teamProfileForm.nombre_corto.trim() || 'CORTO'}
+                    </div>
+                  </div>
+                </div>
+                {teamProfileForm.descripcion.trim() ? (
+                  <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                    {teamProfileForm.descripcion.trim()}
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-400 italic">
+                    Sin descripción cargada todavía.
+                  </p>
+                )}
+              </div>
+            </aside>
+          </div>
+        ) : myInscripciones.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
             <Trophy className="w-8 h-8 text-slate-300 mx-auto" />
             <h2 className="text-xl font-bold text-slate-900">
@@ -411,7 +696,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
             </h2>
             <p className="text-sm text-slate-500 max-w-md mx-auto">
               Cuando la organización inscriba a <strong>{myTeam?.nombre ?? 'tu equipo'}</strong> en
-              una categoría, vas a poder cargar aquí tu Lista de Buena Fe.
+              una categoría, vas a poder cargar aquí tu Lista de Buena Fe. Mientras tanto podés editar el perfil en <strong>Mi equipo</strong>.
             </p>
           </div>
         ) : activeEntry ? (
@@ -462,34 +747,6 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
               </div>
             </div>
 
-            {/* Sub-tab Switcher: Lista de Buena Fe / Partidos y Planillas */}
-            <div className="inline-flex p-1 bg-slate-200/70 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('plantel')}
-                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap ${
-                  activeSubTab === 'plantel'
-                    ? 'bg-white text-slate-950 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                Lista de Buena Fe ({activeRoster.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('partidos')}
-                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap ${
-                  activeSubTab === 'partidos'
-                    ? 'bg-white text-slate-950 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <CalendarDays className="w-3.5 h-3.5" />
-                Partidos y Planillas ({myPartidos.length})
-              </button>
-            </div>
-
             {activeSubTab === 'partidos' ? (
               <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
                 <div className="px-5 py-4 border-b border-slate-100">
@@ -524,7 +781,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
                           <div className="space-y-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                               <span className="font-bold text-slate-800">
-                                {formatPartidoFaseLabel(p)}
+                                {formatPartidoFaseLabel(p, activeEntry.categoria?.copas_playoff)}
                               </span>
                               <span aria-hidden="true">·</span>
                               <span className="tabular-nums">
@@ -722,6 +979,19 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
                   </div>
                 </div>
 
+                {isQuotaReached && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2 text-xs font-semibold text-amber-900"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Alcanzaste el cupo máximo de {maxJugadoresPlantel} jugadores para este torneo.
+                      Podés editar jugadores existentes o quitar alguno para liberar un lugar.
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
                   <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px]">
                     <input
@@ -738,7 +1008,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
 
                   <button
                     type="submit"
-                    disabled={saving}
+                    disabled={saving || isQuotaReached}
                     className="px-5 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 min-h-[44px]"
                   >
                     {saving
@@ -761,8 +1031,23 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
                 <div>
                   <h2 className="text-xl font-bold text-slate-900">Lista de Buena Fe</h2>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    {activeRoster.length}{' '}
-                    {activeRoster.length === 1 ? 'jugador' : 'jugadores'} ·{' '}
+                    {maxJugadoresPlantel ? (
+                      <strong
+                        className={
+                          activeRoster.length >= maxJugadoresPlantel
+                            ? 'text-amber-700'
+                            : 'text-slate-700'
+                        }
+                      >
+                        Jugadores inscriptos: {activeRoster.length} / {maxJugadoresPlantel}
+                      </strong>
+                    ) : (
+                      <span>
+                        {activeRoster.length}{' '}
+                        {activeRoster.length === 1 ? 'jugador' : 'jugadores'}
+                      </span>
+                    )}{' '}
+                    ·{' '}
                     <strong className="text-amber-700">
                       Confederados en plantel: {confCount}
                     </strong>{' '}

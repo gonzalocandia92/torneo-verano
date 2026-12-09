@@ -58,6 +58,14 @@
           "type": "string",
           "maxLength": 500,
           "description": "URL opcional del logo"
+        },
+        "max_jugadores_plantel": {
+          "type": "integer",
+          "description": "Cupo máximo de jugadores por plantel (0 o null = sin límite, validación UI)"
+        },
+        "tema_visual": {
+          "type": "object",
+          "description": "Mapa de colores (#RRGGBB: color_primario, color_secundario, color_acento) y banner_url opcional"
         }
       },
       "required": [
@@ -90,6 +98,10 @@
         "formato": {
           "type": "string",
           "enum": ["todos_contra_todos", "zonas_y_playoffs"]
+        },
+        "copas_playoff": {
+          "type": "object",
+          "description": "Mapa opcional (0 a 4 entradas) { [copa_id]: nombre } para cuadros de playoff independientes"
         }
       },
       "required": ["torneo_id", "nombre", "formato"]
@@ -137,6 +149,11 @@
           "minLength": 7,
           "maxLength": 7,
           "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "descripcion": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Introducción breve del equipo visible en su perfil público"
         }
       },
       "required": ["nombre", "nombre_corto", "color_primario"]
@@ -256,7 +273,7 @@
     },
     "Partido": {
       "title": "Partido",
-      "description": "Partido del fixture con marcador final y parciales por cuarto opcionales.",
+      "description": "Partido del fixture con marcador final, parciales y soporte de copas de playoff.",
       "type": "object",
       "properties": {
         "categoria_id": {
@@ -272,6 +289,13 @@
         "fase": {
           "type": "string",
           "enum": ["regular", "octavos", "cuartos", "semis", "final", "tercer_puesto"]
+        },
+        "copa_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "Slug de copa en playoffs (null en fase regular)"
         },
         "numero_fecha": {
           "type": "integer"
@@ -343,7 +367,7 @@
     },
     "EstadisticaPartido": {
       "title": "EstadisticaPartido",
-      "description": "Puntos anotados por jugador en un partido (lectura pública sin DNI ni datos personales; ID compuesto partido_id__jugador_id).",
+      "description": "Estadísticas completas (PTS, REB, AST, ROB, TAP, VAL) por jugador y partido sin PII; ID compuesto partido_id__jugador_id.",
       "type": "object",
       "properties": {
         "partido_id": {
@@ -371,12 +395,36 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "puntos": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 200
+          "type": "integer"
+        },
+        "rebotes": {
+          "type": "integer"
+        },
+        "asistencias": {
+          "type": "integer"
+        },
+        "robos": {
+          "type": "integer"
+        },
+        "tapones": {
+          "type": "integer"
+        },
+        "valoracion": {
+          "type": "integer"
         }
       },
-      "required": ["partido_id", "categoria_id", "jugador_id", "equipo_id", "puntos"]
+      "required": [
+        "partido_id",
+        "categoria_id",
+        "jugador_id",
+        "equipo_id",
+        "puntos",
+        "rebotes",
+        "asistencias",
+        "robos",
+        "tapones",
+        "valoracion"
+      ]
     },
     "PerfilUsuario": {
       "title": "PerfilUsuario",
@@ -527,7 +575,7 @@
       "properties": {
         "equipos": {
           "type": "object",
-          "description": "Mapa indexado por equipoId con { id, nombre, nombre_corto, escudo_url, color_primario }"
+          "description": "Mapa indexado por equipoId con { id, nombre, nombre_corto, escudo_url, color_primario, descripcion }"
         },
         "actualizado_en": {
           "type": "string",
@@ -566,7 +614,7 @@
     },
     "PublicStats": {
       "title": "PublicStats",
-      "description": "Documento precalculado de goleadores por categoría (public_stats/{categoriaId}), sin PII.",
+      "description": "Documento precalculado de líderes y boxscore por categoría (public_stats/{categoriaId}), sin PII.",
       "type": "object",
       "properties": {
         "categoria_id": {
@@ -577,7 +625,7 @@
         },
         "partidos": {
           "type": "object",
-          "description": "Mapa partidoId -> array de { jugador_id, nombre_completo, dorsal, equipo_id, puntos }"
+          "description": "Mapa partidoId -> array de { jugador_id, nombre_completo, dorsal, equipo_id, puntos, rebotes, asistencias, robos, tapones, valoracion }"
         },
         "actualizado_en": {
           "type": "string",
@@ -607,19 +655,19 @@
   "firestore": {
     "/public_snapshots/{docId}": {
       "schema": { "$ref": "#/entities/PublicTorneoSnapshot" },
-      "description": "Documentos públicos precalculados (_index, _equipos y {torneoId}). Lectura puntual pública (get), listado bloqueado, escritura/borrado solo Admin."
+      "description": "Documentos públicos precalculados (_index, _equipos y {torneoId}). Lectura puntual pública (get), listado bloqueado, escritura Admin (y update acotado de su propia entrada en _equipos para Delegado activo con getAfter)."
     },
     "/public_stats/{categoriaId}": {
       "schema": { "$ref": "#/entities/PublicStats" },
-      "description": "Estadísticas de goleadores precalculadas por categoría sin PII. Lectura puntual pública (get), listado bloqueado, escritura/borrado solo Admin."
+      "description": "Estadísticas completas precalculadas por categoría sin PII. Lectura puntual pública (get), listado bloqueado, escritura/borrado solo Admin."
     },
     "/torneos/{torneoId}": {
       "schema": { "$ref": "#/entities/Torneo" },
-      "description": "Torneos de básquet (lectura pública, escritura Admin; IDs _index y _equipos reservados)."
+      "description": "Torneos de básquet con tema_visual y max_jugadores_plantel (lectura pública, escritura Admin; IDs _index y _equipos reservados)."
     },
     "/categorias/{categoriaId}": {
       "schema": { "$ref": "#/entities/Categoria" },
-      "description": "Categorías por torneo (lectura pública, escritura Admin)."
+      "description": "Categorías por torneo con mapa copas_playoff (lectura pública, escritura Admin)."
     },
     "/zonas/{zonaId}": {
       "schema": { "$ref": "#/entities/Zona" },
@@ -627,7 +675,7 @@
     },
     "/equipos/{equipoId}": {
       "schema": { "$ref": "#/entities/Equipo" },
-      "description": "Padrón global de equipos (lectura pública, escritura Admin)."
+      "description": "Padrón global de equipos con descripcion (lectura pública, escritura Admin, update acotado por Delegado activo de su equipo)."
     },
     "/jugadores/{jugadorId}": {
       "schema": { "$ref": "#/entities/Jugador" },
