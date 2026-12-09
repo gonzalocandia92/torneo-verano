@@ -1,20 +1,24 @@
 # Matriz de Roles y Permisos
 
-El acceso a la aplicación se divide en cuatro niveles. El **Portal Público** no requiere autenticación; los demás roles utilizan el sistema de login nativo de Google AI Studio Apps vinculado a `perfiles_usuario`.
+El acceso se divide en cuatro niveles. El **Portal Público** no requiere autenticación; los demás roles inician sesión con Google y se validan contra `perfiles_usuario` en `firestore.rules`.
 
-| Funcionalidad / Módulo | Público (Sin Login) | Delegado (F2) | Planillero (F4) | Admin (F1) |
+| Funcionalidad / Módulo | Público (sin login) | Delegado (F2) | Planillero (F4) | Admin (F1) |
 | :--- | :---: | :---: | :---: | :---: |
-| Ver fixture, resultados, posiciones y playoffs | ✅ | ✅ | ✅ | ✅ |
-| Ver planteles públicos y badge `CONF` | ✅ | ✅ | ✅ | ✅ |
-| Ver Box Score en vivo y goleadores | ✅ | ✅ | ✅ | ✅ |
+| Ver fixture, próximos partidos, posiciones y playoffs (incluidas las copas) | ✅ | ✅ | ✅ | ✅ |
+| Ver perfiles de equipo (escudo, introducción, plantel, badge `CONF`) | ✅ | ✅ | ✅ | ✅ |
+| Ver detalle de partido, estadísticas completas y líderes | ✅ | ✅ | ✅ | ✅ |
 | Ver Planilla de Partido (con DNI y `CONF`) | ❌* | ✅ (solo su equipo / partidos) | ✅ | ✅ |
-| Editar plantel de **su propio equipo** (antes de fecha límite) | ❌ | ✅ | ❌ | ✅ |
+| Editar **perfil de su propio equipo** (nombre, nombre corto, escudo, introducción) | ❌ | ✅ (siempre) | ❌ | ✅ (cualquier equipo) |
+| Editar color del equipo | ❌ | ❌ | ❌ | ✅ |
+| Editar **plantel de su propio equipo** (antes de la fecha límite; cupo controlado en la interfaz) | ❌ | ✅ | ❌ | ✅ |
+| Superar el cupo de jugadores (con confirmación) | ❌ | ❌ | ❌ | ✅ |
 | Editar planteles pasada la fecha límite | ❌ | ❌ | ❌ | ✅ |
-| Crear/editar torneos, categorías, zonas y fixture | ❌ | ❌ | ❌ | ✅ |
-| Cargar resultados post-partido y goleadores | ❌ | ❌ | ❌ | ✅ |
+| Crear/editar torneos, tema visual, cupo, categorías, copas, zonas y fixture | ❌ | ❌ | ❌ | ✅ |
+| Cargar resultados post-partido y estadísticas completas | ❌ | ❌ | ❌ | ✅ |
+| Reconstruir datos públicos / Reiniciar datos de prueba (solo desarrollo) | ❌ | ❌ | ❌ | ✅ |
 | Operar Mesa de Control Digital en vivo (F4) | ❌ | ❌ | ✅ | ✅ |
-| Gestionar Tesorería (pagos y gastos) (F3) | ❌ | ❌ | ❌ | ✅ |
-| Gestionar Tribunal de Disciplina / Sanciones (F3) | ❌ | ❌ | ❌ | ✅ |
-| Gestionar Sponsors y usuarios | ❌ | ❌ | ❌ | ✅ |
+| Gestionar Tesorería, Sanciones y Sponsors (F3) | ❌ | ❌ | ❌ | ✅ |
 
-*\*Nota de privacidad:* En el Portal Público se muestra el nombre, apellido, dorsal y badge `CONF` de cada jugador, pero **no se expone públicamente el número de DNI ni el teléfono**. El DNI solo es visible para `Admin`, `Delegado` (en su plantel) y `Planillero` (en la Planilla de Partido).
+*\*Privacidad del DNI:* el Portal Público **nunca** lee `jugadores` ni `planteles_privado`, y no expone DNI ni teléfono. Las vistas públicas consumen los documentos precalculados (`public_snapshots/*`, `public_stats/*`) y los planteles públicos (`planteles_jugadores`, solo nombre, dorsal y `CONF`). El DNI solo lo ven Admin, el Delegado en su propio plantel y el Planillero en la Planilla de Partido.
+
+**Escritura sobre los documentos públicos:** solo el Admin escribe `public_snapshots` y `public_stats`, con una única excepción desde la Fase 2.2: un delegado activo puede modificar, en `public_snapshots/_equipos`, **únicamente la entrada de su propio equipo** y solo `nombre`, `nombre_corto`, `escudo_url` y `descripcion`, con valores idénticos a los que guarda en `equipos/{id}` en el mismo batch.
