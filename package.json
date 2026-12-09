@@ -10,6 +10,7 @@
     "lint": "tsc --noEmit && eslint .",
     "lint:rules": "eslint DRAFT_firestore.rules firestore.rules",
     "test": "tsx --test src/domain/rules.test.ts firestore.rules.test.ts",
+    "test:e2e": "firebase emulators:exec --only firestore,auth --project demo-torneo \"playwright test\"",
     "test:rules": "firebase emulators:exec --only firestore --project torneo-rules-test \"tsx --test firestore.rules.emulator.test.ts\""
   },
   "dependencies": {
@@ -22,6 +23,7 @@
     "@eslint/js": "^9.20.0",
     "@firebase/eslint-plugin-security-rules": "^0.0.1-alpha.1",
     "@firebase/rules-unit-testing": "^6.0.0",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/vite": "^4.0.6",
     "@types/react": "^19.0.6",
     "@types/react-dom": "^19.0.3",

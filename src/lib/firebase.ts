@@ -1,11 +1,23 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { connectAuthEmulator, getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Local-only: VITE_USE_EMULATORS=true points the app at the Firebase emulators
+// (demo project, default database) so automated E2E tests never touch real data.
+const USE_EMULATORS = import.meta.env.VITE_USE_EMULATORS === 'true';
+
+const app = initializeApp(
+  USE_EMULATORS ? { ...firebaseConfig, projectId: 'demo-torneo', apiKey: 'demo-api-key' } : firebaseConfig
+);
+export const db = USE_EMULATORS
+  ? getFirestore(app)
+  : getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+if (USE_EMULATORS) {
+  connectFirestoreEmulator(db, '127.0.0.1', 8080);
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+}
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
