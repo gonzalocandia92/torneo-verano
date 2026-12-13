@@ -18,7 +18,7 @@ Leyenda de fases: F1, F2 = ya implementadas · **F2.1** = documentos públicos y
 | `fecha_limite_lista` | **Timestamp**, nullable | F2 | Tope para edición de planteles por delegados. Siempre `Timestamp`, nunca string |
 | `estado` | enum | F1 | `borrador`, `inscripcion`, `en_curso`, `finalizado` |
 | `pts_victoria` / `pts_derrota` / `pts_wo` | int | F1 | Default `2` / `1` / `0` |
-| `logo_url` | string, nullable | F1 | URL `http(s)` |
+| `logo_url` | string, nullable | F1 | URL `https` (F2.3) |
 | `max_jugadores_plantel` | int, nullable | F2.2 | 0–100. `null` o `0` = sin límite. **Solo se valida en la UI** |
 | `tema_visual` | mapa | F2.2 | `{ color_primario, color_secundario, color_acento, banner_url }`. Colores `#RRGGBB`; `banner_url` URL `http(s)` ≤ 500 o vacío. Default `#DC2626`, `#1D4ED8`, `#EAB308` |
 
@@ -29,7 +29,7 @@ Leyenda de fases: F1, F2 = ya implementadas · **F2.1** = documentos públicos y
 | `torneo_id` | FK → `torneos.id` | F1 | |
 | `nombre` | string | F1 | Ej: "Torneo Masculino", "Torneo Femenino" |
 | `formato` | enum | F1 | `todos_contra_todos`, `zonas_y_playoffs` |
-| `copas_playoff` | mapa `{ copa_id: nombre }` | F2.2 | 0 a 4 entradas. `copa_id` slug (`^[a-z0-9]+(-[a-z0-9]+)*$`, ≤ 20). Ej: `{"oro":"Copa de Oro","plata":"Copa de Plata"}`. Un solo cuadro: `{"playoffs":"Playoffs"}` |
+| `copas_playoff` | mapa `{ copa_id: nombre }` | F2.2 / F2.3 | 0 a 4 entradas. Desde la F2.3 `copa_id` solo puede ser `oro`, `plata`, `bronce` o `playoffs` (las reglas no pueden iterar mapas); el nombre visible (1–30 caracteres) es libre. Ej: `{"oro":"Copa de Oro","plata":"Copa de Plata"}`. Un solo cuadro: `{"playoffs":"Playoffs"}` |
 
 ### `zonas`
 `id`, `categoria_id` (FK), `nombre` (Ej: "Zona A", "Zona B", "Única"). Sin límite de cantidad de zonas por categoría (la cantidad de equipos todavía no está definida).
@@ -44,7 +44,7 @@ Leyenda de fases: F1, F2 = ya implementadas · **F2.1** = documentos públicos y
 | `id` | string (PK) | F1 | |
 | `nombre` | string (2–100) | F1 | El delegado lo edita (F2.2) |
 | `nombre_corto` | string (2–10) | F1 | El delegado lo edita (F2.2) |
-| `escudo_url` | string, nullable | F1 | URL `http(s)` ≤ 500. **No hay subida de archivos.** El delegado lo edita (F2.2) |
+| `escudo_url` | string, nullable | F1 | URL `https` ≤ 500 (F2.3; antes `http(s)`). **No hay subida de archivos.** El delegado lo edita (F2.2) |
 | `color_primario` | string `#RRGGBB` | F1 | Solo admin |
 | `descripcion` | string, máx. 300 | F2.2 | Introducción del equipo. El delegado la edita |
 

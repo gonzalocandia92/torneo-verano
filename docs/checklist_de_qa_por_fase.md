@@ -57,6 +57,25 @@ Validar todos los puntos de la fase actual antes de pasar al prompt de la siguie
 
 ---
 
+## Fase 2.3 — Correcciones y endurecimiento
+- [ ] **Instalación limpia:** `npm ci` funciona sin `--legacy-peer-deps`; `npm run lint`, `npm test`, `npm run test:rules` y `npm run build` en verde.
+- [ ] **Paquete liviano:** el build genera chunks separados y el Portal Público no descarga el código de Admin ni de Delegado.
+- [ ] **`list` cerrado:** en incógnito, una consulta sin filtros a `partidos`, `equipos`, `estadisticas_partido` (y las demás colecciones base) es denegada; el portal sigue funcionando.
+- [ ] **Sin lectura de prueba:** al abrir el portal no hay ninguna request denegada a `test/connection`.
+- [ ] **Datos públicos faltantes:** borrar a mano `public_snapshots/_equipos` y abrir el Panel Admin: aparece el aviso bloqueante y "Reconstruir ahora" lo resuelve.
+- [ ] **Reconstrucción segura:** si se fuerza un error de lectura, no se escribe ningún documento público.
+- [ ] **Borrados con guardas:** no se puede borrar un torneo con categorías, una categoría con partidos, un equipo con inscripciones ni una inscripción con planteles; el mensaje indica qué falta quitar.
+- [ ] **Playoffs:** un partido eliminatorio con estadísticas no se puede mover de copa, fase u orden. Las copas solo ofrecen `oro`, `plata`, `bronce` y `playoffs`.
+- [ ] **Líderes tras Actualizar:** en Líderes, tocar "Actualizar" vuelve a mostrar los datos. Lo mismo con un detalle de partido abierto.
+- [ ] **Filtros por categoría:** filtrar la fecha 5 en Masculino y pasar a Femenino no deja un filtro inválido.
+- [ ] **Próximos partidos:** un partido que empezó hace 2 horas sigue en la lista; uno de hace 4 horas ya no.
+- [ ] **Fecha límite:** con el navegador en otra zona horaria, `fecha_limite_lista` se guarda y se muestra en hora de Argentina.
+- [ ] **Lote grande de estadísticas:** guardar estadísticas de 2 equipos con 20 jugadores cada uno funciona.
+- [ ] **Header:** muestra el nombre (y logo) del torneo, no "LigaBase".
+- [ ] **Si se aplicó el 2.3-B:** ninguna respuesta pública (red del navegador) contiene IDs con formato `jug_…`; los documentos públicos usan `jp_…`; "Detectar DNI repetidos" lista un duplicado de prueba.
+
+---
+
 ## Fase 3 — Tesorería, Disciplina y Sponsors
 - [ ] **Saldo de equipo:** Pactar inscripción de `$100.000`, registrar un pago parcial de `$40.000` y verificar que el saldo pendiente muestre `$60.000` (`Parcial`).
 - [ ] **Balance neto:** Registrar un gasto de arbitraje y verificar que el Saldo Neto del dashboard se actualice.
