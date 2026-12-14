@@ -48,8 +48,21 @@ service cloud.firestore {
     }
 
     function isValidCopaId(copaId) {
-      return copaId is string && copaId.size() >= 1 && copaId.size() <= 20
-        && copaId.matches('^[a-z0-9]+(-[a-z0-9]+)*$');
+      return copaId is string && copaId in ['oro', 'plata', 'bronce', 'playoffs'];
+    }
+
+    function isValidCopaNombre(val) {
+      return val is string && val.size() >= 1 && val.size() <= 30;
+    }
+
+    function isValidCopasPlayoff(copas) {
+      return copas is map
+        && copas.size() <= 4
+        && copas.keys().hasOnly(['oro', 'plata', 'bronce', 'playoffs'])
+        && (!('oro' in copas) || isValidCopaNombre(copas.oro))
+        && (!('plata' in copas) || isValidCopaNombre(copas.plata))
+        && (!('bronce' in copas) || isValidCopaNombre(copas.bronce))
+        && (!('playoffs' in copas) || isValidCopaNombre(copas.playoffs));
     }
 
     function isValidDate(d) {
@@ -68,15 +81,15 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || data[key] is timestamp;
     }
 
-    function isOptionalHttpUrl(data, key, maxLen) {
+    function isOptionalHttpsUrl(data, key, maxLen) {
       return !(key in data) || data[key] == null || (
-        data[key] is string && data[key].size() <= maxLen && data[key].matches('^https?://.+')
+        data[key] is string && data[key].size() <= maxLen && data[key].matches('^https://.+')
       );
     }
 
     function isOptionalBannerUrl(data, key, maxLen) {
       return !(key in data) || data[key] == null || data[key] == '' || (
-        data[key] is string && data[key].size() <= maxLen && data[key].matches('^https?://.+')
+        data[key] is string && data[key].size() <= maxLen && data[key].matches('^https://.+')
       );
     }
 
@@ -190,7 +203,7 @@ service cloud.firestore {
         && data.pts_victoria is int && data.pts_victoria >= 0 && data.pts_victoria <= 10
         && data.pts_derrota is int && data.pts_derrota >= 0 && data.pts_derrota <= 10
         && data.pts_wo is int && data.pts_wo >= 0 && data.pts_wo <= 10
-        && isOptionalHttpUrl(data, 'logo_url', 500)
+        && isOptionalHttpsUrl(data, 'logo_url', 500)
         && isOptionalIntRange(data, 'max_jugadores_plantel', 0, 100)
         && (!('tema_visual' in data) || data.tema_visual == null || isValidTemaVisual(data.tema_visual));
     }
@@ -201,7 +214,7 @@ service cloud.firestore {
         && isValidId(data.torneo_id)
         && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 80
         && data.formato in ['todos_contra_todos', 'zonas_y_playoffs']
-        && (!('copas_playoff' in data) || (data.copas_playoff is map && data.copas_playoff.size() <= 4));
+        && (!('copas_playoff' in data) || isValidCopasPlayoff(data.copas_playoff));
     }
 
     function isValidZona(data) {
@@ -216,7 +229,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['nombre', 'nombre_corto', 'escudo_url', 'color_primario', 'descripcion'])
         && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 100
         && data.nombre_corto is string && data.nombre_corto.size() >= 2 && data.nombre_corto.size() <= 10
-        && isOptionalHttpUrl(data, 'escudo_url', 500)
+        && isOptionalHttpsUrl(data, 'escudo_url', 500)
         && isValidHexColor(data.color_primario)
         && isOptionalString(data, 'descripcion', 300);
     }
@@ -285,6 +298,13 @@ service cloud.firestore {
         && isOptionalString(data, 'telefono', 30);
     }
 
+    function isValidParcialElement(parciales, idx) {
+      return parciales.local.size() <= idx || (
+        parciales.local[idx] is int && parciales.local[idx] >= 0 && parciales.local[idx] <= 100
+        && parciales.visitante[idx] is int && parciales.visitante[idx] >= 0 && parciales.visitante[idx] <= 100
+      );
+    }
+
     function isValidParciales(parciales) {
       return parciales == null || (
         parciales is map
@@ -294,8 +314,14 @@ service cloud.firestore {
         && parciales.visitante is list
         && parciales.local.size() >= 1 && parciales.local.size() <= 8
         && parciales.visitante.size() == parciales.local.size()
-        && parciales.local[0] is int && parciales.local[0] >= 0 && parciales.local[0] <= 100
-        && parciales.visitante[0] is int && parciales.visitante[0] >= 0 && parciales.visitante[0] <= 100
+        && isValidParcialElement(parciales, 0)
+        && isValidParcialElement(parciales, 1)
+        && isValidParcialElement(parciales, 2)
+        && isValidParcialElement(parciales, 3)
+        && isValidParcialElement(parciales, 4)
+        && isValidParcialElement(parciales, 5)
+        && isValidParcialElement(parciales, 6)
+        && isValidParcialElement(parciales, 7)
       );
     }
 
@@ -376,6 +402,10 @@ service cloud.firestore {
         && isValidId(data.local_id)
         && isValidId(data.visitante_id)
         && data.local_id != data.visitante_id
+        && data.local_id.split('__').size() == 2
+        && data.local_id.split('__')[0] == data.categoria_id
+        && data.visitante_id.split('__').size() == 2
+        && data.visitante_id.split('__')[0] == data.categoria_id
         && data.fecha_hora is string && data.fecha_hora.size() >= 10 && data.fecha_hora.size() <= 40
         && data.cancha is string && data.cancha.size() >= 1 && data.cancha.size() <= 80
         && data.estado in ['programado', 'en_vivo', 'finalizado', 'postergado', 'wo_local', 'wo_visitante']
@@ -577,7 +607,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /torneos/{torneoId} {
       allow get: if isValidId(torneoId);
-      allow list: if true;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(torneoId)
         && !isReservedPublicSnapshotId(torneoId) && isValidTorneo(incoming()) && isAdmin();
       allow update: if isVerified() && isValidId(torneoId)
@@ -592,7 +622,7 @@ service cloud.firestore {
 
     match /categorias/{categoriaId} {
       allow get: if isValidId(categoriaId);
-      allow list: if true;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(categoriaId) && isValidCategoria(incoming()) && isAdmin()
         && (exists(/databases/$(database)/documents/torneos/$(incoming().torneo_id))
             || existsAfter(/databases/$(database)/documents/torneos/$(incoming().torneo_id)));
@@ -604,7 +634,7 @@ service cloud.firestore {
 
     match /zonas/{zonaId} {
       allow get: if isValidId(zonaId);
-      allow list: if true;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(zonaId) && isValidZona(incoming()) && isAdmin()
         && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
             || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)));
@@ -616,7 +646,7 @@ service cloud.firestore {
 
     match /equipos/{equipoId} {
       allow get: if isValidId(equipoId);
-      allow list: if true;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(equipoId) && isValidEquipo(incoming()) && isAdmin();
       allow update: if isVerified() && isValidId(equipoId) && isValidEquipo(incoming()) && (
         (
@@ -639,7 +669,7 @@ service cloud.firestore {
 
     match /inscripciones_equipos/{inscripcionId} {
       allow get: if isValidId(inscripcionId);
-      allow list: if true;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(inscripcionId)
         && isValidInscripcionEquipo(incoming(), inscripcionId) && isAdmin()
         && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
@@ -658,7 +688,7 @@ service cloud.firestore {
 
     match /planteles_jugadores/{plantelId} {
       allow get: if isValidId(plantelId);
-      allow list: if true;
+      allow list: if isAdmin() || (request.query.limit != null && request.query.limit <= 60);
       allow create: if isVerified() && isValidId(plantelId)
         && isValidPlantelJugador(incoming(), plantelId)
         && (exists(/databases/$(database)/documents/jugadores/$(incoming().jugador_id))
@@ -712,7 +742,7 @@ service cloud.firestore {
 
     match /partidos/{partidoId} {
       allow get: if isValidId(partidoId);
-      allow list: if true;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(partidoId) && isValidPartido(incoming(), partidoId) && isAdmin()
         && (exists(/databases/$(database)/documents/categorias/$(incoming().categoria_id))
             || existsAfter(/databases/$(database)/documents/categorias/$(incoming().categoria_id)))
@@ -726,6 +756,10 @@ service cloud.firestore {
         && incoming().fase == existing().fase
         && incoming().get('copa_id', null) == existing().get('copa_id', null)
         && incoming().get('orden_llave', null) == existing().get('orden_llave', null)
+        && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id))
+            || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().local_id)))
+        && (exists(/databases/$(database)/documents/inscripciones_equipos/$(incoming().visitante_id))
+            || existsAfter(/databases/$(database)/documents/inscripciones_equipos/$(incoming().visitante_id)))
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'zona_id', 'numero_fecha',
           'local_id', 'visitante_id', 'fecha_hora', 'cancha', 'estado',
@@ -738,7 +772,7 @@ service cloud.firestore {
 
     match /estadisticas_partido/{statId} {
       allow get: if isValidId(statId);
-      allow list: if true;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(statId)
         && isValidEstadisticaPartido(incoming(), statId) && isAdmin()
         && (exists(/databases/$(database)/documents/partidos/$(incoming().partido_id))

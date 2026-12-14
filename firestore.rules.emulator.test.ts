@@ -17,6 +17,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   setDoc,
   Timestamp,
@@ -175,8 +176,9 @@ const partido = (extra: Record<string, unknown>) => ({
 // -----------------------------------------------------------------------------
 // Phase 1 Core Regression Tests
 // -----------------------------------------------------------------------------
-test('anon can read public data but not jugadores, planteles_privado, invitaciones or perfiles', async () => {
-  await assertSucceeds(getDocs(collection(asAnon(), 'planteles_jugadores')));
+test('anon can read public data with bounded planteles list, but not jugadores, planteles_privado, invitaciones or perfiles', async () => {
+  await assertSucceeds(getDocs(query(collection(asAnon(), 'planteles_jugadores'), limit(60))));
+  await assertFails(getDocs(collection(asAnon(), 'planteles_jugadores')));
   await assertFails(getDoc(doc(asAnon(), 'jugadores', JUG_1)));
   await assertFails(getDocs(collection(asAnon(), 'planteles_privado')));
   await assertFails(getDocs(collection(asAnon(), 'invitaciones_delegados')));
@@ -605,10 +607,13 @@ test('estadisticas_partido: anon can read; only admin writes 6 stats incl negati
     })
   );
 
-  // Unauthenticated (anon) can get and list filtered by categoria_id
+  // Unauthenticated (anon) can `get` exact stat doc, CANNOT `list` estadisticas_partido (Admin can)
   await assertSucceeds(getDoc(doc(asAnon(), 'estadisticas_partido', statId)));
-  await assertSucceeds(
+  await assertFails(
     getDocs(query(collection(asAnon(), 'estadisticas_partido'), where('categoria_id', '==', 'cat1')))
+  );
+  await assertSucceeds(
+    getDocs(query(collection(adminDb, 'estadisticas_partido'), where('categoria_id', '==', 'cat1')))
   );
 
   // Active delegate CANNOT create, update, or delete estadisticas_partido
@@ -1031,6 +1036,248 @@ test('delegate team profile: active delegate A updates own equipos/e1 + matching
   const delInactive = asDelInactive();
   await assertFails(updateDoc(doc(delInactive, 'equipos', 'e1'), { descripcion: 'Inactivo' }));
   await assertFails(updateDoc(doc(asAnon(), 'equipos', 'e1'), { descripcion: 'Anon' }));
+});
+
+// -----------------------------------------------------------------------------
+// Phase 2.3: Hardening — Closed Public List, Limit<=60, HTTPS-only, Strict Maps/Partidos/Parciales & 40-doc Stats Batch
+// -----------------------------------------------------------------------------
+test('A.2.1: list on all 7 base collections is denied for anon and delegate, allowed for admin', async () => {
+  const cols = [
+    'torneos',
+    'categorias',
+    'zonas',
+    'equipos',
+    'inscripciones_equipos',
+    'partidos',
+    'estadisticas_partido',
+  ] as const;
+
+  for (const colName of cols) {
+    await assertFails(getDocs(collection(asAnon(), colName)));
+    await assertFails(getDocs(collection(asDelA(), colName)));
+    await assertSucceeds(getDocs(collection(asAdmin(), colName)));
+  }
+
+  // Point `get` remains allowed for public
+  await assertSucceeds(getDoc(doc(asAnon(), 'torneos', 't1')));
+  await assertSucceeds(getDoc(doc(asAnon(), 'equipos', 'e1')));
+});
+
+test('A.2.2: planteles_jugadores list enforces limit <= 60 for non-admins and allows >60 for admin', async () => {
+  await assertFails(getDocs(collection(asAnon(), 'planteles_jugadores')));
+  await assertFails(getDocs(query(collection(asAnon(), 'planteles_jugadores'), limit(61))));
+  await assertSucceeds(getDocs(query(collection(asAnon(), 'planteles_jugadores'), limit(60))));
+  await assertSucceeds(getDocs(query(collection(asDelA(), 'planteles_jugadores'), limit(60))));
+  await assertFails(getDocs(query(collection(asDelA(), 'planteles_jugadores'), limit(61))));
+  await assertSucceeds(getDocs(query(collection(asAdmin(), 'planteles_jugadores'), limit(500))));
+});
+
+test('A.2.3: http:// URLs are rejected in equipos.escudo_url, torneos.logo_url, and tema_visual.banner_url; https:// succeeds', async () => {
+  const adminDb = asAdmin();
+  const baseEq = { nombre: 'Club Test', nombre_corto: 'CLT', color_primario: '#112233' };
+  await assertFails(setDoc(doc(adminDb, 'equipos', 'e_http'), { ...baseEq, escudo_url: 'http://example.com/a.png' }));
+  await assertSucceeds(setDoc(doc(adminDb, 'equipos', 'e_https'), { ...baseEq, escudo_url: 'https://example.com/a.png' }));
+
+  await assertFails(updateDoc(doc(adminDb, 'torneos', 't1'), { logo_url: 'http://example.com/logo.png' }));
+  await assertSucceeds(updateDoc(doc(adminDb, 'torneos', 't1'), { logo_url: 'https://example.com/logo.png' }));
+
+  await assertFails(
+    updateDoc(doc(adminDb, 'torneos', 't1'), {
+      tema_visual: {
+        color_primario: '#DC2626',
+        color_secundario: '#1D4ED8',
+        color_acento: '#EAB308',
+        banner_url: 'http://example.com/banner.jpg',
+      },
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(adminDb, 'torneos', 't1'), {
+      tema_visual: {
+        color_primario: '#DC2626',
+        color_secundario: '#1D4ED8',
+        color_acento: '#EAB308',
+        banner_url: 'https://example.com/banner.jpg',
+      },
+    })
+  );
+});
+
+test('A.2.4: categorias.copas_playoff rejects unknown keys, non-string values, empty or >30-char labels; accepts fixed keys', async () => {
+  const adminDb = asAdmin();
+  const baseCat = { torneo_id: 't1', nombre: 'Test Cat', formato: 'zonas_y_playoffs' };
+
+  await assertFails(
+    setDoc(doc(adminDb, 'categorias', 'cat_bad_key'), {
+      ...baseCat,
+      copas_playoff: { estimulo: 'Copa Estímulo' },
+    })
+  );
+  await assertFails(
+    setDoc(doc(adminDb, 'categorias', 'cat_bad_type'), {
+      ...baseCat,
+      copas_playoff: { oro: 123 },
+    })
+  );
+  await assertFails(
+    setDoc(doc(adminDb, 'categorias', 'cat_empty_val'), {
+      ...baseCat,
+      copas_playoff: { oro: '' },
+    })
+  );
+  await assertFails(
+    setDoc(doc(adminDb, 'categorias', 'cat_long_val'), {
+      ...baseCat,
+      copas_playoff: { oro: 'A'.repeat(31) },
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'categorias', 'cat_valid_copas'), {
+      ...baseCat,
+      copas_playoff: {
+        oro: 'Copa de Oro',
+        plata: 'Copa de Plata',
+        bronce: 'Copa de Bronce',
+        playoffs: 'Playoffs Generales',
+      },
+    })
+  );
+});
+
+test('A.2.5: partidos rejects cross-category or non-existent local_id/visitante_id on both create and update', async () => {
+  const adminDb = asAdmin();
+
+  // Create with local_id from another category (cat_exp__e1 inside cat1) -> DENIED
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'p_cross_cat'),
+      partido({ local_id: 'cat_exp__e1', visitante_id: 'cat1__e2', estado: 'programado' })
+    )
+  );
+  // Create with non-existent inscription (cat1__e999) -> DENIED
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'p_missing_ins'),
+      partido({ local_id: 'cat1__e1', visitante_id: 'cat1__e999', estado: 'programado' })
+    )
+  );
+
+  // Valid create succeeds
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'partidos', 'p_valid_ref'), partido({ estado: 'programado' }))
+  );
+
+  // Update changing local_id to another category or non-existent inscription -> DENIED
+  await assertFails(updateDoc(doc(adminDb, 'partidos', 'p_valid_ref'), { local_id: 'cat_exp__e1' }));
+  await assertFails(updateDoc(doc(adminDb, 'partidos', 'p_valid_ref'), { visitante_id: 'cat1__e999' }));
+});
+
+test('A.2.6: partidos.parciales_json validates every quarter element (0..100 int) including indices 1..7', async () => {
+  const adminDb = asAdmin();
+
+  // Invalid negative in index 1 -> DENIED
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'p_bad_q2'),
+      partido({
+        estado: 'finalizado',
+        puntos_local: 60,
+        puntos_visitante: 55,
+        parciales_json: { local: [20, -1, 20, 21], visitante: [15, 15, 15, 10] },
+      })
+    )
+  );
+  // Invalid >100 in index 2 -> DENIED
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'p_bad_q3'),
+      partido({
+        estado: 'finalizado',
+        puntos_local: 150,
+        puntos_visitante: 60,
+        parciales_json: { local: [20, 20, 101, 9], visitante: [15, 15, 15, 15] },
+      })
+    )
+  );
+  // Invalid string element in index 3 -> DENIED
+  await assertFails(
+    setDoc(
+      doc(adminDb, 'partidos', 'p_bad_q4'),
+      partido({
+        estado: 'finalizado',
+        puntos_local: 70,
+        puntos_visitante: 60,
+        parciales_json: { local: [20, 20, 15, '15'], visitante: [15, 15, 15, 15] },
+      })
+    )
+  );
+  // Valid 4 quarters + 1 OT succeeds
+  await assertSucceeds(
+    setDoc(
+      doc(adminDb, 'partidos', 'p_valid_ot'),
+      partido({
+        estado: 'finalizado',
+        puntos_local: 85,
+        puntos_visitante: 81,
+        parciales_json: { local: [18, 20, 19, 17, 11], visitante: [20, 18, 17, 19, 7] },
+      })
+    )
+  );
+});
+
+test('A.6: single WriteBatch with 40 estadisticas_partido docs (2x20 players) + 1 public_stats doc succeeds under rules limits', async () => {
+  const adminDb = asAdmin();
+  const partidoId = 'p_large_batch';
+  await assertSucceeds(
+    setDoc(
+      doc(adminDb, 'partidos', partidoId),
+      partido({ estado: 'finalizado', puntos_local: 92, puntos_visitante: 88 })
+    )
+  );
+
+  const batch = writeBatch(adminDb);
+  const publicLines: Array<Record<string, unknown>> = [];
+
+  for (let i = 0; i < 40; i += 1) {
+    const hex = i.toString(16).padStart(20, 'a');
+    const jugId = `jug_${hex}`;
+    const equipoId = i < 20 ? 'e1' : 'e2';
+    const statId = `${partidoId}__${jugId}`;
+
+    batch.set(doc(adminDb, 'estadisticas_partido', statId), {
+      partido_id: partidoId,
+      categoria_id: 'cat1',
+      jugador_id: jugId,
+      equipo_id: equipoId,
+      puntos: (i % 15) + 1,
+      rebotes: i % 8,
+      asistencias: i % 6,
+      robos: i % 3,
+      tapones: i % 2,
+      valoracion: (i % 20) - 2,
+    });
+
+    publicLines.push({
+      jugador_id: jugId,
+      nombre_completo: `Jugador ${i + 1}`,
+      dorsal: i % 99,
+      equipo_id: equipoId,
+      puntos: (i % 15) + 1,
+      rebotes: i % 8,
+      asistencias: i % 6,
+      robos: i % 3,
+      tapones: i % 2,
+      valoracion: (i % 20) - 2,
+    });
+  }
+
+  batch.set(doc(adminDb, 'public_stats', 'cat1'), {
+    categoria_id: 'cat1',
+    partidos: { [partidoId]: publicLines },
+    actualizado_en: Timestamp.now(),
+  });
+
+  await assertSucceeds(batch.commit());
 });
 
 

@@ -1,10 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicPortal } from './components/public/PublicPortal';
 import { AdminLoginScreen } from './components/admin/AdminLoginScreen';
-import { AdminPanel } from './components/admin/AdminPanel';
-import { DelegatePortal } from './components/delegate/DelegatePortal';
 import type { Equipo, PublicStatsDoc, PublicTournamentSnapshot } from './domain/types';
 import { buildSeedDataset } from './domain/seedData';
 import {
@@ -13,10 +11,27 @@ import {
   toPublicTorneoSummary,
 } from './domain/publicSnapshots';
 import {
-  fetchAllPublicSnapshots,
+  fetchAllPublicSnapshotsWithStatus,
   fetchPublicInitialPortalData,
   fetchPublicTorneoDoc,
 } from './services/tournamentService';
+
+const AdminPanel = React.lazy(() =>
+  import('./components/admin/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
+
+const DelegatePortal = React.lazy(() =>
+  import('./components/delegate/DelegatePortal').then((m) => ({ default: m.DelegatePortal }))
+);
+
+const PanelSuspenseFallback: React.FC = () => (
+  <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+    <div className="text-center space-y-2">
+      <div className="w-8 h-8 rounded-full border-2 border-slate-300 border-t-orange-600 animate-spin mx-auto" />
+      <p className="text-sm font-medium text-slate-500">Cargando panel...</p>
+    </div>
+  </div>
+);
 
 type AppRoute = 'public' | 'admin' | 'delegado';
 
@@ -48,6 +63,7 @@ const AppShell: React.FC = () => {
   const { isAdmin, isDelegate, authReady } = useAuth();
   const [route, setRoute] = useState<AppRoute>(() => getRouteFromPath());
   const [liveData, setLiveData] = useState<PublicTournamentSnapshot>(EMPTY_SNAPSHOT);
+  const [missingPublicDocs, setMissingPublicDocs] = useState<string[]>([]);
   const [loadedAllTorneos, setLoadedAllTorneos] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -96,10 +112,12 @@ const AppShell: React.FC = () => {
   const loadAllSnapshots = useCallback(async (forceRefresh = false) => {
     setError(null);
     try {
-      const snap = await fetchAllPublicSnapshots(forceRefresh);
-      setLiveData(snap);
+      const { snapshot, missingPublicDocs: missing } =
+        await fetchAllPublicSnapshotsWithStatus(forceRefresh);
+      setLiveData(snapshot);
+      setMissingPublicDocs(missing);
       setLoadedAllTorneos(true);
-      if (snap.torneos.length > 0) {
+      if (snapshot.torneos.length > 0) {
         setPreviewEnabled(false);
       }
       if (forceRefresh) {
@@ -217,6 +235,16 @@ const AppShell: React.FC = () => {
     };
   }, []);
 
+  const handlePatchSnapshot = useCallback(
+    (updater: (prev: PublicTournamentSnapshot) => PublicTournamentSnapshot) => {
+      setLiveData((prev) => ({
+        ...updater(prev),
+        actualizado_en: new Date().toISOString(),
+      }));
+    },
+    []
+  );
+
   const handleEquipoUpdated = useCallback((updated: Equipo) => {
     setLiveData((prev) => ({
       ...prev,
@@ -232,11 +260,15 @@ const AppShell: React.FC = () => {
       return <AdminLoginScreen context="admin" onBackToPublic={() => navigateTo('public')} />;
     }
     return (
-      <AdminPanel
-        data={liveData}
-        onRefreshPublic={() => loadAllSnapshots(true)}
-        onExitToPublic={() => navigateTo('public')}
-      />
+      <Suspense fallback={<PanelSuspenseFallback />}>
+        <AdminPanel
+          data={liveData}
+          missingPublicDocs={missingPublicDocs}
+          onPatchSnapshot={handlePatchSnapshot}
+          onRefreshPublic={() => loadAllSnapshots(true)}
+          onExitToPublic={() => navigateTo('public')}
+        />
+      </Suspense>
     );
   }
 
@@ -245,11 +277,13 @@ const AppShell: React.FC = () => {
       return <AdminLoginScreen context="delegado" onBackToPublic={() => navigateTo('public')} />;
     }
     return (
-      <DelegatePortal
-        data={liveData}
-        onEquipoUpdated={handleEquipoUpdated}
-        onExitToPublic={() => navigateTo('public')}
-      />
+      <Suspense fallback={<PanelSuspenseFallback />}>
+        <DelegatePortal
+          data={liveData}
+          onEquipoUpdated={handleEquipoUpdated}
+          onExitToPublic={() => navigateTo('public')}
+        />
+      </Suspense>
     );
   }
 

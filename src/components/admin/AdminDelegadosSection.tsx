@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Mail, Power, Shield, Trash2, UserCheck, UserPlus } from 'lucide-react';
+import { AlertTriangle, Check, Mail, Power, Shield, Trash2, UserCheck, UserPlus } from 'lucide-react';
 import type { Equipo, InvitacionDelegado, PerfilUsuario } from '../../domain/types';
 import { normalizeEmailKey } from '../../domain/validation';
 import {
@@ -108,6 +108,11 @@ export const AdminDelegadosSection: React.FC<AdminDelegadosSectionProps> = ({
 
     return Array.from(map.values()).sort((a, b) => a.emailKey.localeCompare(b.emailKey, 'es'));
   }, [invitaciones, perfiles]);
+
+  const orphanCount = useMemo(
+    () => rows.filter((r) => Boolean(r.equipoId) && !equipoMap.has(r.equipoId)).length,
+    [rows, equipoMap]
+  );
 
   const handleCreateOrUpdateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -343,6 +348,23 @@ export const AdminDelegadosSection: React.FC<AdminDelegadosSectionProps> = ({
         </p>
       </form>
 
+      {/* Orphan Warning Banner (A.4.3) */}
+      {orphanCount > 0 && (
+        <div
+          role="alert"
+          className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-900 flex items-start gap-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <span>
+            Hay <strong>{orphanCount}</strong>{' '}
+            {orphanCount === 1
+              ? 'delegado vinculado a un equipo que ya no existe'
+              : 'delegados vinculados a equipos que ya no existen'}
+            . Reasignales un equipo válido o revocá su invitación.
+          </span>
+        </div>
+      )}
+
       {/* Delegates Table / List */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -361,11 +383,14 @@ export const AdminDelegadosSection: React.FC<AdminDelegadosSectionProps> = ({
           <ul className="divide-y divide-slate-100">
             {rows.map((row) => {
               const team = equipoMap.get(row.equipoId);
+              const isOrphanTeam = Boolean(row.equipoId) && !team;
               const delKey = `del:${row.emailKey}`;
               return (
                 <li
                   key={row.emailKey}
-                  className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                  className={`p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${
+                    isOrphanTeam ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50/70'
+                  }`}
                 >
                   <div className="flex items-start gap-3 min-w-0">
                     {team ? (
@@ -377,8 +402,8 @@ export const AdminDelegadosSection: React.FC<AdminDelegadosSectionProps> = ({
                         size="sm"
                       />
                     ) : (
-                      <div className="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center text-xs font-bold text-slate-600 shrink-0">
-                        ?
+                      <div className="w-8 h-8 rounded-full bg-amber-100 border border-amber-300 flex items-center justify-center text-xs font-bold text-amber-800 shrink-0">
+                        !
                       </div>
                     )}
                     <div className="min-w-0 space-y-0.5">
@@ -402,10 +427,20 @@ export const AdminDelegadosSection: React.FC<AdminDelegadosSectionProps> = ({
                             Inactivo
                           </span>
                         )}
+                        {isOrphanTeam && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-900">
+                            <AlertTriangle className="w-3 h-3" />
+                            Equipo eliminado / huérfano
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-500">
                         {row.perfil?.nombre ? `${row.perfil.nombre} · ` : ''}
-                        Equipo: <strong className="text-slate-700">{team?.nombre ?? 'Sin asignar'}</strong>
+                        Equipo:{' '}
+                        <strong className={isOrphanTeam ? 'text-amber-800' : 'text-slate-700'}>
+                          {team?.nombre ??
+                            (row.equipoId ? `Equipo inexistente (${row.equipoId})` : 'Sin asignar')}
+                        </strong>
                       </div>
                     </div>
                   </div>
@@ -416,8 +451,15 @@ export const AdminDelegadosSection: React.FC<AdminDelegadosSectionProps> = ({
                       value={row.equipoId}
                       disabled={saving}
                       onChange={(e) => void handleReassignEquipo(row, e.target.value)}
-                      className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                      className={`min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-600 ${
+                        isOrphanTeam ? 'border-amber-400' : 'border-slate-200'
+                      }`}
                     >
+                      {isOrphanTeam && (
+                        <option value={row.equipoId}>
+                          ⚠ Equipo eliminado ({row.equipoId})
+                        </option>
+                      )}
                       {sortedEquipos.map((eq) => (
                         <option key={eq.id} value={eq.id}>
                           {eq.nombre} ({eq.nombre_corto})

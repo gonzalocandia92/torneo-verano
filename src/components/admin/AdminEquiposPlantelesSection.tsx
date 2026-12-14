@@ -29,7 +29,10 @@ import { ConfBadge } from '../shared/Badges';
 
 interface AdminEquiposPlantelesSectionProps {
   data: PublicTournamentSnapshot;
-  onRefresh: () => Promise<void>;
+  disabledWrites?: boolean;
+  onPatchSnapshot: (
+    updater: (prev: PublicTournamentSnapshot) => PublicTournamentSnapshot
+  ) => void;
 }
 
 const EMPTY_EQUIPO = {
@@ -55,7 +58,8 @@ const EMPTY_ROSTER_FORM = {
 
 export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSectionProps> = ({
   data,
-  onRefresh,
+  disabledWrites = false,
+  onPatchSnapshot,
 }) => {
   const [subTab, setSubTab] = useState<'planteles' | 'equipos_globales'>('planteles');
 
@@ -193,21 +197,34 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
 
   const notify = (type: 'ok' | 'err', text: string) => setFeedback({ type, text });
 
-  // Global Equipo CRUD
+  // Global Equipo CRUD (A.3.3 in-place state patch + A.3.4 field-level diff)
   const handleSaveEquipo = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (disabledWrites) return;
     setSaving(true);
     setFeedback(null);
     try {
-      await saveEquipo({
-        id: equipoForm.id || undefined,
-        nombre: equipoForm.nombre,
-        nombre_corto: equipoForm.nombre_corto,
-        color_primario: equipoForm.color_primario,
-        escudo_url: equipoForm.escudo_url || null,
-        descripcion: equipoForm.descripcion.trim() || null,
+      const previousEquipo = equipoForm.id ? equipoMap.get(equipoForm.id) : undefined;
+      const saved = await saveEquipo(
+        {
+          id: equipoForm.id || undefined,
+          nombre: equipoForm.nombre,
+          nombre_corto: equipoForm.nombre_corto,
+          color_primario: equipoForm.color_primario,
+          escudo_url: equipoForm.escudo_url || null,
+          descripcion: equipoForm.descripcion.trim() || null,
+        },
+        previousEquipo
+      );
+      onPatchSnapshot((prev) => {
+        const exists = prev.equipos.some((eq) => eq.id === saved.id);
+        return {
+          ...prev,
+          equipos: exists
+            ? prev.equipos.map((eq) => (eq.id === saved.id ? saved : eq))
+            : [...prev.equipos, saved],
+        };
       });
-      await onRefresh();
       setEquipoForm(EMPTY_EQUIPO);
       setShowEquipoForm(false);
       notify('ok', equipoForm.id ? 'Equipo actualizado.' : 'Equipo agregado al padrón global.');
@@ -219,10 +236,23 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   };
 
   const handleDeleteEquipo = async (id: string) => {
+    if (disabledWrites) return;
+    const insCount = data.inscripciones.filter((i) => i.equipo_id === id).length;
+    if (insCount > 0) {
+      setConfirmDeleteKey(null);
+      notify(
+        'err',
+        `No podés eliminar el equipo porque está inscripto en ${insCount} ${insCount === 1 ? 'categoría' : 'categorías'}. Quitalo de esas categorías primero.`
+      );
+      return;
+    }
     setSaving(true);
     try {
       await deleteEquipo(id);
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        equipos: prev.equipos.filter((eq) => eq.id !== id),
+      }));
       setConfirmDeleteKey(null);
       notify('ok', 'Equipo eliminado del padrón global.');
     } catch (err) {
@@ -235,11 +265,11 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   // Enroll team into category
   const handleEnrollTeam = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCategoriaId || !activeTorneoId || !enrollEquipoId) return;
+    if (!activeCategoriaId || !activeTorneoId || !enrollEquipoId || disabledWrites) return;
     setSaving(true);
     setFeedback(null);
     try {
-      const id = await saveInscripcionEquipo(
+      const saved = await saveInscripcionEquipo(
         {
           categoria_id: activeCategoriaId,
           zona_id: enrollZonaId || zonas[0]?.id || null,
@@ -248,8 +278,16 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         },
         activeTorneoId
       );
-      await onRefresh();
-      setSelectedInscripcionId(id);
+      onPatchSnapshot((prev) => {
+        const exists = prev.inscripciones.some((i) => i.id === saved.id);
+        return {
+          ...prev,
+          inscripciones: exists
+            ? prev.inscripciones.map((i) => (i.id === saved.id ? saved : i))
+            : [...prev.inscripciones, saved],
+        };
+      });
+      setSelectedInscripcionId(saved.id);
       setEnrollEquipoId('');
       notify('ok', 'Equipo inscripto en la categoría.');
     } catch (err) {
@@ -263,11 +301,11 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
     ins: InscripcionEquipo,
     patch: { zona_id?: string | null; estado?: InscripcionEstado }
   ) => {
-    if (!activeTorneoId) return;
+    if (!activeTorneoId || disabledWrites) return;
     setSaving(true);
     setFeedback(null);
     try {
-      await saveInscripcionEquipo(
+      const saved = await saveInscripcionEquipo(
         {
           categoria_id: ins.categoria_id,
           equipo_id: ins.equipo_id,
@@ -278,7 +316,10 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
         },
         activeTorneoId
       );
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        inscripciones: prev.inscripciones.map((i) => (i.id === saved.id ? saved : i)),
+      }));
       notify('ok', 'Inscripción actualizada.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Error al actualizar inscripción.');
@@ -288,11 +329,25 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
   };
 
   const handleDeleteInscripcion = async (id: string) => {
-    if (!activeTorneoId) return;
+    if (!activeTorneoId || disabledWrites) return;
+    const partCount = data.partidos.filter(
+      (p) => p.local_id === id || p.visitante_id === id
+    ).length;
+    if (partCount > 0) {
+      setConfirmDeleteKey(null);
+      notify(
+        'err',
+        `No podés eliminar la inscripción porque el equipo tiene ${partCount} ${partCount === 1 ? 'partido' : 'partidos'} programados o jugados.`
+      );
+      return;
+    }
     setSaving(true);
     try {
       await deleteInscripcionEquipo(id, activeTorneoId);
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        inscripciones: prev.inscripciones.filter((i) => i.id !== id),
+      }));
       setConfirmDeleteKey(null);
       notify('ok', 'Inscripción eliminada.');
     } catch (err) {
@@ -630,8 +685,8 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 min-h-[44px]"
+                  disabled={saving || disabledWrites}
+                  className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
                 >
                   {saving ? 'Guardando...' : 'Guardar Equipo'}
                 </button>
@@ -809,7 +864,7 @@ export const AdminEquiposPlantelesSection: React.FC<AdminEquiposPlantelesSection
                     </select>
                     <button
                       type="submit"
-                      disabled={!enrollEquipoId || saving}
+                      disabled={!enrollEquipoId || saving || disabledWrites}
                       className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[42px]"
                     >
                       Inscribir

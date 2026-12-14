@@ -99,16 +99,14 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   const [loadingStatsCatId, setLoadingStatsCatId] = useState<string | null>(null);
   const [statsErrorByCat, setStatsErrorByCat] = useState<Record<string, string | null>>({});
   const [bannerFailed, setBannerFailed] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
 
   const statsCacheRef = useRef(statsCache);
   statsCacheRef.current = statsCache;
-
-  // Clear in-memory roster & stats caches whenever user triggers manual refresh.
-  useEffect(() => {
-    setRosterCache({});
-    setStatsCache({});
-    setStatsErrorByCat({});
-  }, [refreshVersion]);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const activeCategoriaIdRef = useRef<string | null>(null);
+  const selectedMatchCatIdRef = useRef<string | null>(null);
 
   const handleRosterLoaded = useCallback((inscripcionId: string, rows: PlantelJugador[]) => {
     setRosterCache((prev) => ({ ...prev, [inscripcionId]: rows }));
@@ -164,9 +162,27 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     return raw && isSafeHttpUrl(raw) ? raw : null;
   }, [activeTorneo?.tema_visual?.banner_url]);
 
+  const safeLogoUrl = useMemo(() => {
+    const raw = activeTorneo?.logo_url;
+    return raw && isSafeHttpUrl(raw) ? raw : null;
+  }, [activeTorneo?.logo_url]);
+
+  const headerInitials = useMemo(() => {
+    if (!activeTorneo?.nombre) return 'LB';
+    const words = activeTorneo.nombre.trim().split(/\s+/).filter(Boolean);
+    if (words.length >= 2) {
+      return `${words[0][0]}${words[1][0]}`.toUpperCase();
+    }
+    return words[0].slice(0, 2).toUpperCase();
+  }, [activeTorneo?.nombre]);
+
   useEffect(() => {
     setBannerFailed(false);
   }, [safeBannerUrl]);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [safeLogoUrl]);
 
   const selectorTorneoValue = selectedTorneoId || activeTorneo?.id || '';
 
@@ -198,12 +214,34 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     return categoriasForTorneo[0] ?? null;
   }, [categoriasForTorneo, selectedCategoriaId]);
 
+  activeCategoriaIdRef.current = activeCategoria?.id ?? null;
+  selectedMatchCatIdRef.current = selectedMatchForDetail?.categoria_id ?? null;
+
+  // Clear in-memory caches and immediately force-refetch active stats on manual refresh (A.5.1)
+  useEffect(() => {
+    if (refreshVersion === 0) return;
+    statsCacheRef.current = {};
+    setRosterCache({});
+    setStatsCache({});
+    setStatsErrorByCat({});
+    const currentCatId = activeCategoriaIdRef.current;
+    const modalCatId = selectedMatchCatIdRef.current;
+    if (activeTabRef.current === 'lideres' && currentCatId) {
+      void ensureCategoryStats(currentCatId, true);
+    }
+    if (modalCatId && modalCatId !== currentCatId) {
+      void ensureCategoryStats(modalCatId, true);
+    } else if (modalCatId && activeTabRef.current !== 'lideres') {
+      void ensureCategoryStats(modalCatId, true);
+    }
+  }, [refreshVersion, ensureCategoryStats]);
+
   // Lazily fetch public_stats ONLY when user opens Líderes tab (never on initial portal load)
   useEffect(() => {
     if (activeTab === 'lideres' && activeCategoria) {
       void ensureCategoryStats(activeCategoria.id, false);
     }
-  }, [activeTab, activeCategoria, ensureCategoryStats, refreshVersion]);
+  }, [activeTab, activeCategoria, ensureCategoryStats]);
 
   const handleOpenMatchDetail = useCallback(
     (partido: Partido) => {
@@ -299,23 +337,33 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         }}
       >
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
+          {/* Zone 1: Single-line Brand Wordmark (uses tournament logo & name when active) */}
           <button
             type="button"
             onClick={() => handleSwitchTab('fixture')}
-            className="flex items-center gap-2 font-display text-2xl font-bold tracking-tight whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 rounded-lg"
+            className="flex items-center gap-2 font-display text-xl sm:text-2xl font-bold tracking-tight whitespace-nowrap shrink-0 max-w-[230px] sm:max-w-[320px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 rounded-lg"
           >
-            <span
-              className="w-7 h-7 rounded-lg flex items-center justify-center text-sm font-bold"
-              style={{
-                backgroundColor: 'var(--color-acento)',
-                color: 'var(--color-acento-fg)',
-              }}
-              aria-hidden="true"
-            >
-              LB
-            </span>
-            <span>LigaBase</span>
+            {safeLogoUrl && !logoFailed ? (
+              <img
+                src={safeLogoUrl}
+                alt={activeTorneo?.nombre ?? 'Logo del torneo'}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
+                className="w-7 h-7 rounded-lg object-cover bg-white/15 shrink-0"
+              />
+            ) : (
+              <span
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-sm font-bold shrink-0"
+                style={{
+                  backgroundColor: 'var(--color-acento)',
+                  color: 'var(--color-acento-fg)',
+                }}
+                aria-hidden="true"
+              >
+                {headerInitials}
+              </span>
+            )}
+            <span className="truncate">{activeTorneo?.nombre ?? 'LigaBase'}</span>
           </button>
 
           {/* Zone 2: Clean typographic desktop navigation */}
@@ -388,8 +436,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               <button
                 type="button"
                 onClick={onEnterAdmin}
-                className="font-semibold underline underline-offset-2 whitespace-nowrap"
-                style={{ color: 'var(--color-acento)' }}
+                className="font-semibold underline underline-offset-2 whitespace-nowrap text-amber-300 hover:text-amber-200"
               >
                 Abrir Admin
               </button>
@@ -616,6 +663,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           />
         ) : activeTab === 'fixture' ? (
           <FixtureView
+            key={activeCategoria.id}
             categoria={activeCategoria}
             categorias={categoriasForTorneo}
             partidos={partidosForCategoria}
@@ -629,6 +677,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           />
         ) : activeTab === 'posiciones' ? (
           <StandingsView
+            key={activeCategoria.id}
             torneo={activeTorneo}
             categoriaId={activeCategoria.id}
             zonas={zonasForCategoria}
@@ -639,6 +688,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           />
         ) : activeTab === 'playoffs' ? (
           <PlayoffsView
+            key={activeCategoria.id}
             categoria={activeCategoria}
             partidos={partidosForCategoria}
             inscripciones={inscripcionesForCategoria}
@@ -648,6 +698,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           />
         ) : activeTab === 'lideres' ? (
           <LeadersView
+            key={activeCategoria.id}
             categoriaId={activeCategoria.id}
             categoriaNombre={activeCategoria.nombre}
             publicStats={activeCategoryStats}
@@ -661,6 +712,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           />
         ) : (
           <TeamsView
+            key={activeCategoria.id}
             torneo={activeTorneo}
             categoriaId={activeCategoria.id}
             zonas={zonasForCategoria}

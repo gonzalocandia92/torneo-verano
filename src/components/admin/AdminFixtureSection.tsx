@@ -59,7 +59,10 @@ import { MatchSheetModal } from '../shared/MatchSheetModal';
 
 interface AdminFixtureSectionProps {
   data: PublicTournamentSnapshot;
-  onRefresh: () => Promise<void>;
+  disabledWrites?: boolean;
+  onPatchSnapshot: (
+    updater: (prev: PublicTournamentSnapshot) => PublicTournamentSnapshot
+  ) => void;
 }
 
 type FixtureSectionMode = 'regular' | 'playoffs';
@@ -107,7 +110,8 @@ interface ResultFormState {
 
 export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   data,
-  onRefresh,
+  disabledWrites = false,
+  onPatchSnapshot,
 }) => {
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
@@ -381,7 +385,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
 
   const handleSaveMatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCategoriaId || !activeTorneoId) return;
+    if (!activeCategoriaId || !activeTorneoId || disabledWrites) return;
     if (matchForm.mode === 'playoffs' && !matchForm.copa_id) {
       setFeedback({
         type: 'err',
@@ -406,7 +410,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       const isPO = matchForm.mode === 'playoffs';
       const fase = isPO ? matchForm.playoff_fase : 'regular';
 
-      await savePartido(
+      const { partido: saved, replacedId } = await savePartido(
         {
           id: matchForm.id || undefined,
           categoria_id: activeCategoriaId,
@@ -436,7 +440,18 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         },
         activeTorneoId
       );
-      await onRefresh();
+      onPatchSnapshot((prev) => {
+        const filtered = replacedId
+          ? prev.partidos.filter((m) => m.id !== replacedId)
+          : prev.partidos;
+        const exists = filtered.some((m) => m.id === saved.id);
+        return {
+          ...prev,
+          partidos: exists
+            ? filtered.map((m) => (m.id === saved.id ? saved : m))
+            : [...filtered, saved],
+        };
+      });
       setShowMatchForm(false);
       setFeedback({
         type: 'ok',
@@ -662,10 +677,10 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
       }
     }
 
-    if (!activeTorneoId) return;
+    if (!activeTorneoId || disabledWrites) return;
     setSaving(true);
     try {
-      await savePartido(
+      const { partido: saved } = await savePartido(
         {
           ...partido,
           estado,
@@ -691,7 +706,10 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         );
       }
 
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        partidos: prev.partidos.map((m) => (m.id === saved.id ? saved : m)),
+      }));
       const wasPlayoff = isPlayoffFase(partido.fase);
       setResultModal(null);
       setFeedback({
@@ -708,11 +726,14 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
   };
 
   const handleDeletePartido = async (id: string) => {
-    if (!activeTorneoId || !activeCategoriaId) return;
+    if (!activeTorneoId || !activeCategoriaId || disabledWrites) return;
     setSaving(true);
     try {
       await deletePartido(id, activeCategoriaId, activeTorneoId);
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        partidos: prev.partidos.filter((m) => m.id !== id),
+      }));
       setConfirmDeleteId(null);
       setFeedback({
         type: 'ok',
@@ -835,7 +856,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
         <button
           type="button"
           onClick={openCreateMatch}
-          disabled={inscripciones.length < 2}
+          disabled={inscripciones.length < 2 || disabledWrites}
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -1304,6 +1325,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
               type="submit"
               disabled={
                 saving ||
+                disabledWrites ||
                 Boolean(currentSlotConflict) ||
                 (matchForm.mode === 'playoffs' && !matchForm.copa_id)
               }
@@ -1774,7 +1796,7 @@ export const AdminFixtureSection: React.FC<AdminFixtureSectionProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || disabledWrites}
                 className="px-5 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 min-h-[44px]"
               >
                 {saving ? 'Guardando...' : 'Guardar Resultado'}

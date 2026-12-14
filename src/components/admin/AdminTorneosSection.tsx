@@ -17,11 +17,14 @@ import {
   toDatetimeLocalValue,
 } from '../../domain/validation';
 import { getContrastTextColor, resolveTemaVisual } from '../../domain/theme';
+import { toPublicTorneoSummary } from '../../domain/publicSnapshots';
 import {
+  COPA_PLAYOFF_DEFAULT_LABELS,
+  COPA_PLAYOFF_IDS,
   MAX_COPAS_PLAYOFF,
   isValidCopaId,
   isValidCopaNombre,
-  slugifyCopaId,
+  type CopaPlayoffId,
 } from '../../domain/playoffs';
 import {
   deleteCategoria,
@@ -35,7 +38,10 @@ import { TORNEO_ESTADO_LABEL } from '../shared/Badges';
 
 interface AdminTorneosSectionProps {
   data: PublicTournamentSnapshot;
-  onRefresh: () => Promise<void>;
+  disabledWrites?: boolean;
+  onPatchSnapshot: (
+    updater: (prev: PublicTournamentSnapshot) => PublicTournamentSnapshot
+  ) => void;
 }
 
 const EMPTY_TORNEO = {
@@ -61,7 +67,11 @@ const DEFAULT_COPAS_PLAYOFF: Record<string, string> = {
   oro: 'Copa de Oro',
 };
 
-export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, onRefresh }) => {
+export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({
+  data,
+  disabledWrites = false,
+  onPatchSnapshot,
+}) => {
   const [selectedTorneoId, setSelectedTorneoId] = useState<string>(data.torneos[0]?.id ?? '');
   const [selectedCategoriaId, setSelectedCategoriaId] = useState<string>('');
   const [torneoForm, setTorneoForm] = useState(EMPTY_TORNEO);
@@ -70,7 +80,8 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   const [catNombre, setCatNombre] = useState('');
   const [catFormato, setCatFormato] = useState<CategoriaFormato>('zonas_y_playoffs');
   const [catCopas, setCatCopas] = useState<Record<string, string>>(DEFAULT_COPAS_PLAYOFF);
-  const [newCopaNombre, setNewCopaNombre] = useState('');
+  const [newCopaId, setNewCopaId] = useState<CopaPlayoffId>('plata');
+  const [newCopaNombre, setNewCopaNombre] = useState(COPA_PLAYOFF_DEFAULT_LABELS.plata);
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
 
   const [zonaNombre, setZonaNombre] = useState('');
@@ -79,6 +90,15 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const availableCopaIds = useMemo(
+    () => COPA_PLAYOFF_IDS.filter((id) => !Object.prototype.hasOwnProperty.call(catCopas, id)),
+    [catCopas]
+  );
+
+  const effectiveNewCopaId: CopaPlayoffId | '' = availableCopaIds.includes(newCopaId)
+    ? newCopaId
+    : (availableCopaIds[0] ?? '');
 
   const activeTorneoId =
     data.torneos.find((t) => t.id === selectedTorneoId)?.id ?? data.torneos[0]?.id ?? '';
@@ -144,12 +164,13 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
 
   const handleSaveTorneo = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (disabledWrites) return;
     setSaving(true);
     setFeedback(null);
     try {
       const trimmedMax = torneoForm.max_jugadores_plantel.trim();
       const parsedMax = trimmedMax === '' ? null : Number(trimmedMax);
-      const savedId = await saveTorneo(
+      const saved = await saveTorneo(
         {
           id: torneoForm.id || undefined,
           nombre: torneoForm.nombre,
@@ -172,8 +193,20 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
         },
         data.torneos
       );
-      await onRefresh();
-      setSelectedTorneoId(savedId);
+      const summary = toPublicTorneoSummary(saved);
+      onPatchSnapshot((prev) => {
+        const exists = prev.torneos.some((t) => t.id === saved.id);
+        const torneos = exists
+          ? prev.torneos.map((t) => (t.id === saved.id ? saved : t))
+          : [...prev.torneos, saved];
+        const prevIndex = prev.torneoIndex ?? prev.torneos.map(toPublicTorneoSummary);
+        const idxExists = prevIndex.some((t) => t.id === saved.id);
+        const torneoIndex = idxExists
+          ? prevIndex.map((t) => (t.id === saved.id ? summary : t))
+          : [...prevIndex, summary];
+        return { ...prev, torneos, torneoIndex };
+      });
+      setSelectedTorneoId(saved.id);
       setShowTorneoForm(false);
       notify('ok', torneoForm.id ? 'Torneo actualizado.' : 'Torneo creado correctamente.');
     } catch (err) {
@@ -184,10 +217,24 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   };
 
   const handleDeleteTorneo = async (id: string) => {
+    if (disabledWrites) return;
+    const catCount = data.categorias.filter((c) => c.torneo_id === id).length;
+    if (catCount > 0) {
+      setConfirmDeleteKey(null);
+      notify(
+        'err',
+        `No podés eliminar el torneo porque tiene ${catCount} ${catCount === 1 ? 'categoría' : 'categorías'}. Eliminalas primero.`
+      );
+      return;
+    }
     setSaving(true);
     try {
       await deleteTorneo(id);
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        torneos: prev.torneos.filter((t) => t.id !== id),
+        torneoIndex: (prev.torneoIndex ?? []).filter((t) => t.id !== id),
+      }));
       setConfirmDeleteKey(null);
       notify('ok', 'Torneo eliminado.');
     } catch (err) {
@@ -198,6 +245,10 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   };
 
   const handleAddCopa = () => {
+    if (!effectiveNewCopaId || !isValidCopaId(effectiveNewCopaId)) {
+      notify('err', 'Ya agregaste todas las copas permitidas.');
+      return;
+    }
     const cleanName = newCopaNombre.trim();
     if (!isValidCopaNombre(cleanName)) {
       notify('err', 'Ingresá un nombre de copa válido (entre 1 y 30 caracteres).');
@@ -207,18 +258,26 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
       notify('err', `Una categoría admite hasta ${MAX_COPAS_PLAYOFF} copas de playoff.`);
       return;
     }
-    const copaId = slugifyCopaId(cleanName);
-    if (!isValidCopaId(copaId)) {
-      notify('err', 'No se pudo generar un identificador válido para esa copa.');
+    if (catCopas[effectiveNewCopaId]) {
+      notify('err', `Ya existe una copa con el identificador "${effectiveNewCopaId}".`);
       return;
     }
-    if (catCopas[copaId]) {
-      notify('err', `Ya existe una copa con el identificador "${copaId}".`);
-      return;
+    const nextCopas = { ...catCopas, [effectiveNewCopaId]: cleanName };
+    setCatCopas(nextCopas);
+    const nextAvailable = COPA_PLAYOFF_IDS.find(
+      (id) => !Object.prototype.hasOwnProperty.call(nextCopas, id)
+    );
+    if (nextAvailable) {
+      setNewCopaId(nextAvailable);
+      setNewCopaNombre(COPA_PLAYOFF_DEFAULT_LABELS[nextAvailable]);
+    } else {
+      setNewCopaNombre('');
     }
-    setCatCopas((prev) => ({ ...prev, [copaId]: cleanName }));
-    setNewCopaNombre('');
     setFeedback(null);
+  };
+
+  const handleRenameCopa = (copaId: string, nextName: string) => {
+    setCatCopas((prev) => ({ ...prev, [copaId]: nextName.slice(0, 30) }));
   };
 
   const handleRemoveCopa = (copaId: string) => {
@@ -228,6 +287,10 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
       delete next[copaId];
       return next;
     });
+    if (isValidCopaId(copaId)) {
+      setNewCopaId(copaId);
+      setNewCopaNombre(COPA_PLAYOFF_DEFAULT_LABELS[copaId]);
+    }
   };
 
   const resetCategoriaForm = () => {
@@ -235,24 +298,33 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
     setCatNombre('');
     setCatFormato('zonas_y_playoffs');
     setCatCopas(DEFAULT_COPAS_PLAYOFF);
-    setNewCopaNombre('');
+    setNewCopaId('plata');
+    setNewCopaNombre(COPA_PLAYOFF_DEFAULT_LABELS.plata);
   };
 
   const handleSaveCategoria = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTorneoId) return;
+    if (!activeTorneoId || disabledWrites) return;
     setSaving(true);
     setFeedback(null);
     try {
-      const savedId = await saveCategoria({
+      const saved = await saveCategoria({
         id: editingCatId ?? undefined,
         torneo_id: activeTorneoId,
         nombre: catNombre,
         formato: catFormato,
         copas_playoff: catFormato === 'zonas_y_playoffs' ? catCopas : {},
       });
-      await onRefresh();
-      setSelectedCategoriaId(savedId);
+      onPatchSnapshot((prev) => {
+        const exists = prev.categorias.some((c) => c.id === saved.id);
+        return {
+          ...prev,
+          categorias: exists
+            ? prev.categorias.map((c) => (c.id === saved.id ? saved : c))
+            : [...prev.categorias, saved],
+        };
+      });
+      setSelectedCategoriaId(saved.id);
       resetCategoriaForm();
       notify('ok', editingCatId ? 'Categoría actualizada.' : 'Categoría creada.');
     } catch (err) {
@@ -263,19 +335,42 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   };
 
   const startEditCategoria = (c: Categoria) => {
+    const nextCopas = { ...(c.copas_playoff ?? {}) };
     setEditingCatId(c.id);
     setCatNombre(c.nombre);
     setCatFormato(c.formato);
-    setCatCopas({ ...(c.copas_playoff ?? {}) });
-    setNewCopaNombre('');
+    setCatCopas(nextCopas);
+    const nextAvailable = COPA_PLAYOFF_IDS.find(
+      (id) => !Object.prototype.hasOwnProperty.call(nextCopas, id)
+    );
+    if (nextAvailable) {
+      setNewCopaId(nextAvailable);
+      setNewCopaNombre(COPA_PLAYOFF_DEFAULT_LABELS[nextAvailable]);
+    } else {
+      setNewCopaNombre('');
+    }
   };
 
   const handleDeleteCategoria = async (id: string) => {
-    if (!activeTorneoId) return;
+    if (!activeTorneoId || disabledWrites) return;
+    const zonaCount = data.zonas.filter((z) => z.categoria_id === id).length;
+    const insCount = data.inscripciones.filter((i) => i.categoria_id === id).length;
+    const partCount = data.partidos.filter((p) => p.categoria_id === id).length;
+    if (zonaCount > 0 || insCount > 0 || partCount > 0) {
+      setConfirmDeleteKey(null);
+      notify(
+        'err',
+        `No podés eliminar la categoría porque tiene datos asociados (${zonaCount} zonas, ${insCount} equipos inscriptos, ${partCount} partidos).`
+      );
+      return;
+    }
     setSaving(true);
     try {
       await deleteCategoria(id, activeTorneoId);
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        categorias: prev.categorias.filter((c) => c.id !== id),
+      }));
       setConfirmDeleteKey(null);
       notify('ok', 'Categoría eliminada.');
     } catch (err) {
@@ -287,11 +382,11 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
 
   const handleSaveZona = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCategoriaId || !activeTorneoId) return;
+    if (!activeCategoriaId || !activeTorneoId || disabledWrites) return;
     setSaving(true);
     setFeedback(null);
     try {
-      await saveZona(
+      const saved = await saveZona(
         {
           id: editingZonaId ?? undefined,
           categoria_id: activeCategoriaId,
@@ -299,7 +394,15 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
         },
         activeTorneoId
       );
-      await onRefresh();
+      onPatchSnapshot((prev) => {
+        const exists = prev.zonas.some((z) => z.id === saved.id);
+        return {
+          ...prev,
+          zonas: exists
+            ? prev.zonas.map((z) => (z.id === saved.id ? saved : z))
+            : [...prev.zonas, saved],
+        };
+      });
       setZonaNombre('');
       setEditingZonaId(null);
       notify('ok', editingZonaId ? 'Zona actualizada.' : 'Zona creada.');
@@ -316,11 +419,24 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
   };
 
   const handleDeleteZona = async (id: string) => {
-    if (!activeTorneoId) return;
+    if (!activeTorneoId || disabledWrites) return;
+    const insCount = data.inscripciones.filter((i) => i.zona_id === id).length;
+    const partCount = data.partidos.filter((p) => p.zona_id === id).length;
+    if (insCount > 0 || partCount > 0) {
+      setConfirmDeleteKey(null);
+      notify(
+        'err',
+        `No podés eliminar la zona porque tiene ${insCount} equipos inscriptos y ${partCount} partidos asignados.`
+      );
+      return;
+    }
     setSaving(true);
     try {
       await deleteZona(id, activeTorneoId);
-      await onRefresh();
+      onPatchSnapshot((prev) => ({
+        ...prev,
+        zonas: prev.zonas.filter((z) => z.id !== id),
+      }));
       setConfirmDeleteKey(null);
       notify('ok', 'Zona eliminada.');
     } catch (err) {
@@ -344,7 +460,8 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
         <button
           type="button"
           onClick={openNewTorneo}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 transition-colors min-h-[44px] whitespace-nowrap shrink-0"
+          disabled={disabledWrites}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
           Nuevo Torneo
@@ -545,7 +662,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                 htmlFor="torneo-limite-lista"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                Fecha límite Lista de Buena Fe (delegados, opcional)
+                Fecha límite Lista de Buena Fe — hora Argentina (delegados, opcional)
               </label>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -779,7 +896,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || disabledWrites}
               className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
             >
               {saving ? 'Guardando...' : torneoForm.id ? 'Guardar Cambios' : 'Crear Torneo'}
@@ -952,7 +1069,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                   </select>
                   <button
                     type="submit"
-                    disabled={saving}
+                    disabled={saving || disabledWrites}
                     className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[42px] whitespace-nowrap"
                   >
                     {editingCatId ? 'Guardar' : 'Agregar'}
@@ -991,13 +1108,18 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                               key={copaId}
                               className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs"
                             >
-                              <div className="min-w-0 flex items-center gap-1.5">
-                                <span className="font-semibold text-slate-800 truncate">
-                                  {copaNombre}
+                              <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                                  {copaId}
                                 </span>
-                                <span className="font-mono text-[10px] text-slate-400">
-                                  ({copaId})
-                                </span>
+                                <input
+                                  type="text"
+                                  maxLength={30}
+                                  value={copaNombre}
+                                  onChange={(e) => handleRenameCopa(copaId, e.target.value)}
+                                  aria-label={`Nombre visible de copa ${copaId}`}
+                                  className="min-w-0 flex-1 px-1.5 py-0.5 rounded border border-transparent hover:border-slate-200 focus:border-orange-500 focus:outline-none font-semibold text-slate-800 bg-transparent text-xs"
+                                />
                               </div>
                               {isLocked ? (
                                 <span
@@ -1023,8 +1145,24 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                       </ul>
                     )}
 
-                    {Object.keys(catCopas).length < MAX_COPAS_PLAYOFF && (
-                      <div className="flex gap-1.5">
+                    {availableCopaIds.length > 0 && Object.keys(catCopas).length < MAX_COPAS_PLAYOFF && (
+                      <div className="flex flex-col sm:flex-row gap-1.5">
+                        <select
+                          value={effectiveNewCopaId}
+                          onChange={(e) => {
+                            const nextKey = e.target.value as CopaPlayoffId;
+                            setNewCopaId(nextKey);
+                            setNewCopaNombre(COPA_PLAYOFF_DEFAULT_LABELS[nextKey]);
+                          }}
+                          aria-label="Identificador de copa de playoff"
+                          className="min-h-[36px] px-2 py-1 rounded-lg bg-white border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                        >
+                          {availableCopaIds.map((id) => (
+                            <option key={id} value={id}>
+                              {id}
+                            </option>
+                          ))}
+                        </select>
                         <input
                           type="text"
                           maxLength={30}
@@ -1036,7 +1174,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                               handleAddCopa();
                             }
                           }}
-                          placeholder="Ej: Copa de Plata"
+                          placeholder="Nombre visible (ej. Copa de Plata)"
                           aria-label="Nombre de nueva copa de playoff"
                           className="flex-1 min-h-[36px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-orange-600"
                         />
@@ -1160,7 +1298,7 @@ export const AdminTorneosSection: React.FC<AdminTorneosSectionProps> = ({ data, 
                 />
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || disabledWrites}
                   className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[42px] whitespace-nowrap"
                 >
                   {editingZonaId ? 'Guardar' : 'Agregar'}

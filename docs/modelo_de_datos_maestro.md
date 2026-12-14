@@ -20,7 +20,7 @@ Leyenda de fases: F1, F2 = ya implementadas · **F2.1** = documentos públicos y
 | `pts_victoria` / `pts_derrota` / `pts_wo` | int | F1 | Default `2` / `1` / `0` |
 | `logo_url` | string, nullable | F1 | URL `https` (F2.3) |
 | `max_jugadores_plantel` | int, nullable | F2.2 | 0–100. `null` o `0` = sin límite. **Solo se valida en la UI** |
-| `tema_visual` | mapa | F2.2 | `{ color_primario, color_secundario, color_acento, banner_url }`. Colores `#RRGGBB`; `banner_url` URL `http(s)` ≤ 500 o vacío. Default `#DC2626`, `#1D4ED8`, `#EAB308` |
+| `tema_visual` | mapa | F2.2 | `{ color_primario, color_secundario, color_acento, banner_url }`. Colores `#RRGGBB`; `banner_url` URL `https` ≤ 500 o vacío (F2.3). Default `#DC2626`, `#1D4ED8`, `#EAB308` |
 
 ### `categorias`
 | Campo | Tipo | Fase | Notas |

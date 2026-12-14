@@ -18,6 +18,7 @@ import type { PublicTournamentSnapshot } from '../../domain/types';
 import { useAuth } from '../../context/AuthContext';
 import {
   rebuildPublicSnapshots,
+  rebuildPublicStatsOnly,
   resetDevDataWithSeed,
   seedDatabaseFromSpec,
 } from '../../services/tournamentService';
@@ -30,12 +31,18 @@ type AdminSection = 'resumen' | 'torneos' | 'equipos' | 'delegados' | 'fixture';
 
 interface AdminPanelProps {
   data: PublicTournamentSnapshot;
+  missingPublicDocs: string[];
+  onPatchSnapshot: (
+    updater: (prev: PublicTournamentSnapshot) => PublicTournamentSnapshot
+  ) => void;
   onRefreshPublic: () => Promise<void>;
   onExitToPublic: () => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   data,
+  missingPublicDocs,
+  onPatchSnapshot,
   onRefreshPublic,
   onExitToPublic,
 }) => {
@@ -49,6 +56,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   );
 
   const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildingStats, setRebuildingStats] = useState(false);
   const [rebuildMessage, setRebuildMessage] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -103,6 +111,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleRebuildPublicStatsOnly = async () => {
+    setRebuildingStats(true);
+    setRebuildMessage(null);
+    try {
+      const res = await rebuildPublicStatsOnly();
+      setRebuildMessage({
+        type: 'ok',
+        text: `Estadísticas públicas reconstruidas: ${res.statsDocs} ${res.statsDocs === 1 ? 'categoría' : 'categorías'} actualizadas en public_stats.`,
+      });
+    } catch (err) {
+      setRebuildMessage({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron reconstruir las estadísticas públicas.',
+      });
+    } finally {
+      setRebuildingStats(false);
+    }
+  };
+
   const handleResetDevData = async (e: React.FormEvent) => {
     e.preventDefault();
     if (resetConfirmText.trim() !== 'REINICIAR') return;
@@ -144,7 +174,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMobileMenuOpen(false);
   };
 
-  const busyAny = seeding || rebuilding || resetting;
+  const busyAny = seeding || rebuilding || rebuildingStats || resetting;
+  const hasMissingPublicDocs = missingPublicDocs.length > 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
@@ -287,6 +318,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* Main Workspace */}
       <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto">
+        {hasMissingPublicDocs && (
+          <div
+            role="alert"
+            className="mb-6 rounded-2xl border border-amber-300 bg-amber-50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <div className="text-sm font-bold text-amber-950">Faltan datos públicos</div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  No se encontraron los documentos públicos requeridos (
+                  <code className="font-mono">{missingPublicDocs.join(', ')}</code>). El guardado
+                  de cambios está bloqueado hasta reconstruirlos para evitar sobrescribir datos
+                  parciales.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRebuildPublicSnapshots()}
+              disabled={busyAny}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-50 transition-colors min-h-[42px] whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${rebuilding ? 'animate-spin' : ''}`} />
+              {rebuilding ? 'Reconstruyendo...' : 'Reconstruir ahora'}
+            </button>
+          </div>
+        )}
+
         {section === 'resumen' && (
           <div className="space-y-6">
             <div>
@@ -375,15 +435,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </p>
                 </div>
                 <div className="space-y-3">
-                  <button
-                    type="button"
-                    onClick={() => void handleRebuildPublicSnapshots()}
-                    disabled={busyAny}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${rebuilding ? 'animate-spin' : ''}`} />
-                    {rebuilding ? 'Reconstruyendo...' : 'Reconstruir datos públicos'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleRebuildPublicSnapshots()}
+                      disabled={busyAny}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${rebuilding ? 'animate-spin' : ''}`} />
+                      {rebuilding ? 'Reconstruyendo...' : 'Reconstruir datos públicos'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRebuildPublicStatsOnly()}
+                      disabled={busyAny}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50 transition-colors min-h-[44px] whitespace-nowrap"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${rebuildingStats ? 'animate-spin' : ''}`} />
+                      {rebuildingStats
+                        ? 'Reconstruyendo...'
+                        : 'Reconstruir estadísticas públicas'}
+                    </button>
+                  </div>
 
                   {rebuildMessage && (
                     <div
@@ -544,11 +617,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         {section === 'torneos' && (
-          <AdminTorneosSection data={data} onRefresh={onRefreshPublic} />
+          <AdminTorneosSection
+            data={data}
+            disabledWrites={hasMissingPublicDocs}
+            onPatchSnapshot={onPatchSnapshot}
+          />
         )}
 
         {section === 'equipos' && (
-          <AdminEquiposPlantelesSection data={data} onRefresh={onRefreshPublic} />
+          <AdminEquiposPlantelesSection
+            data={data}
+            disabledWrites={hasMissingPublicDocs}
+            onPatchSnapshot={onPatchSnapshot}
+          />
         )}
 
         {section === 'delegados' && user && (
@@ -556,7 +637,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         {section === 'fixture' && (
-          <AdminFixtureSection data={data} onRefresh={onRefreshPublic} />
+          <AdminFixtureSection
+            data={data}
+            disabledWrites={hasMissingPublicDocs}
+            onPatchSnapshot={onPatchSnapshot}
+          />
         )}
       </main>
     </div>

@@ -307,6 +307,7 @@ export const DelegatePortal: React.FC<DelegatePortalProps> = ({
         isEdit: form.isEdit,
         existingJugadorId: form.existingJugadorId || undefined,
         hasPrivateDoc: form.hasPrivateDoc,
+        fechaLimiteLista: deadlineIso,
         equipoNombreByInscripcion,
       });
       await handleRefreshOwnRoster();

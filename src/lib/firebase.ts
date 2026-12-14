@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 // Local-only: VITE_USE_EMULATORS=true points the app at the Firebase emulators
@@ -28,15 +28,3 @@ export function isBootstrapAdminEmail(email: string | null | undefined): boolean
   const normalized = email.trim().toLowerCase();
   return BOOTSTRAP_ADMIN_EMAILS.some((allowed) => allowed.toLowerCase() === normalized);
 }
-
-async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-void testConnection();

@@ -4,6 +4,7 @@ import { calculateStandings } from './standings';
 import { buildSeedDataset } from './seedData';
 import { buildMatchSheetTeamData } from './matchSheet';
 import {
+  COPA_PLAYOFF_IDS,
   buildPlayoffBracket,
   checkPlayoffSlotConflict,
   formatPartidoFaseLabel,
@@ -12,7 +13,6 @@ import {
   isValidCopaNombre,
   isValidOrdenLlave,
   makePlayoffPartidoId,
-  slugifyCopaId,
 } from './playoffs';
 import {
   buildMatchBoxscore,
@@ -23,6 +23,8 @@ import {
 } from './scorers';
 import {
   buildThemeCssVariables,
+  getAccessibleTextColorOnWhite,
+  getContrastRatio,
   getContrastTextColor,
   resolveTemaVisual,
 } from './theme';
@@ -30,6 +32,7 @@ import {
   formatArgentinaUpcomingLabel,
   getArgentinaDateKeyWithOffset,
   getArgentinaNowParts,
+  parseArgentinaFechaHora,
   selectUpcomingMatches,
 } from './upcoming';
 import {
@@ -42,8 +45,10 @@ import {
 import {
   checkRosterDniConflict,
   deriveJugadorIdFromDni,
+  formatDeadlineDateTime,
   formatNombreCompleto,
   formatParciales,
+  fromDatetimeLocalValue,
   getSuggestedWoScore,
   isRosterDeadlinePassed,
   isSafeHttpUrl,
@@ -55,6 +60,7 @@ import {
   normalizeEmailKey,
   selectDefaultTournament,
   slugify,
+  toDatetimeLocalValue,
   validateMatchResult,
 } from './validation';
 import { DEFAULT_TEMA_VISUAL, type Equipo, type InscripcionEquipo, type Partido, type Torneo } from './types';
@@ -767,20 +773,22 @@ test('Playoffs NEVER affect regular-season standings (across Oro and Plata cups)
   assert.deepEqual(withPlayoffs, baseline);
 });
 
-test('Playoffs by Cup: slugify, deterministic IDs per cup, Oro/Plata coexistence, and independent brackets', () => {
+test('Playoffs by Cup: fixed cup IDs, deterministic IDs per cup, Oro/Plata coexistence, and independent brackets', () => {
   const seed = buildSeedDataset();
   const catMascId = seed.categorias[0].id;
   const copas = seed.categorias[0].copas_playoff;
 
-  assert.equal(slugifyCopaId('Copa de Oro'), 'oro');
-  assert.equal(slugifyCopaId('Copa de Plata'), 'plata');
-  assert.equal(slugifyCopaId('Copa Estímulo 2027'), 'copa-estimulo-2027');
+  assert.deepEqual([...COPA_PLAYOFF_IDS], ['oro', 'plata', 'bronce', 'playoffs']);
   assert.equal(isValidCopaId('oro'), true);
-  assert.equal(isValidCopaId('copa-oro-2'), true);
+  assert.equal(isValidCopaId('plata'), true);
+  assert.equal(isValidCopaId('bronce'), true);
+  assert.equal(isValidCopaId('playoffs'), true);
+  assert.equal(isValidCopaId('copa-oro-2'), false);
+  assert.equal(isValidCopaId('estimulo'), false);
   assert.equal(isValidCopaId('UPPER'), false);
-  assert.equal(isValidCopaId('a'.repeat(21)), false);
   assert.equal(isValidCopaNombre('Copa de Oro'), true);
   assert.equal(isValidCopaNombre(''), false);
+  assert.equal(isValidCopaNombre('A'.repeat(31)), false);
 
   assert.equal(isValidOrdenLlave('regular', null), true);
   assert.equal(isValidOrdenLlave('regular', 1), false);
@@ -1010,4 +1018,102 @@ test('Public snapshots round-trip carries Phase 2.2 fields cleanly without PII o
     zonaId: zonaAId,
   });
   assert.deepEqual(fromSnapshot, baseline);
+});
+
+// -----------------------------------------------------------------------------
+// Phase 2.3 Hardening Domain Tests (A.2.3, A.5.3, A.5.4, A.5.5, A.5.7, A.6)
+// -----------------------------------------------------------------------------
+test('A.2.3: isSafeHttpUrl strictly accepts only https:// (rejects http://, javascript:, data:)', () => {
+  assert.equal(isSafeHttpUrl('https://cdn.ligabase.app/logo.png'), true);
+  assert.equal(isSafeHttpUrl('http://cdn.ligabase.app/logo.png'), false);
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpUrl('data:image/png;base64,AAA'), false);
+  assert.equal(isSafeHttpUrl(null), true);
+  assert.equal(isSafeHttpUrl(''), true);
+});
+
+test('A.5.3: deadline datetime-local round-trip uses fixed Argentina UTC-3 regardless of host timezone', () => {
+  const iso = fromDatetimeLocalValue('2027-01-15T21:00');
+  assert.equal(iso, '2027-01-16T00:00:00.000Z');
+  assert.equal(toDatetimeLocalValue(iso), '2027-01-15T21:00');
+  assert.equal(formatDeadlineDateTime(iso), '15/01/2027 21:00');
+
+  // Reject impossible calendar date in datetime-local
+  assert.equal(fromDatetimeLocalValue('2027-02-31T21:00'), null);
+});
+
+test('A.5.4 & A.5.5: parseArgentinaFechaHora rejects impossible dates & timezone suffixes; upcoming window includes matches up to 3h after start', () => {
+  // Reject impossible calendar date & explicit timezone suffixes
+  assert.equal(parseArgentinaFechaHora('2027-02-31T21:00:00'), null);
+  assert.equal(parseArgentinaFechaHora('2027-01-15T21:00:00Z'), null);
+  assert.equal(parseArgentinaFechaHora('2027-01-15T21:00:00+00:00'), null);
+  assert.ok(parseArgentinaFechaHora('2027-01-15T21:00:00'));
+
+  // Reference: 2027-01-15 22:00 Argentina => 2027-01-16T01:00:00Z
+  const refUtc = new Date('2027-01-16T01:00:00.000Z');
+  const inProgressMatch: Partido = {
+    ...makeRegularMatch('p_in_progress', 'cat1', 'z1', 'e1', 'e2', 0, 0),
+    estado: 'programado',
+    puntos_local: null,
+    puntos_visitante: null,
+    fecha_hora: '2027-01-15T21:00:00', // started 1 hour ago (within [now - 3h, now + 48h])
+  };
+  const expiredMatch: Partido = {
+    ...makeRegularMatch('p_expired', 'cat1', 'z1', 'e1', 'e2', 0, 0),
+    estado: 'programado',
+    puntos_local: null,
+    puntos_visitante: null,
+    fecha_hora: '2027-01-15T18:00:00', // started 4 hours ago (outside window)
+  };
+
+  const result = selectUpcomingMatches([expiredMatch, inProgressMatch], 'cat1', refUtc);
+  assert.equal(result.mode, 'next_48h');
+  assert.equal(result.matches.length, 1);
+  assert.equal(result.matches[0].id, 'p_in_progress');
+});
+
+test('A.5.7: getAccessibleTextColorOnWhite guarantees >= 4.5:1 contrast on white and exposes --color-acento-text', () => {
+  for (const hex of ['#EAB308', '#FEF08A', '#FFFFFF', '#FDE047', '#1D4ED8']) {
+    const textHex = getAccessibleTextColorOnWhite(hex);
+    const ratio = getContrastRatio(textHex, '#FFFFFF');
+    assert.ok(
+      ratio >= 4.5,
+      `Expected accessible text color for ${hex} (${textHex}) to have contrast >= 4.5 on #FFFFFF, got ${ratio.toFixed(2)}`
+    );
+  }
+
+  const vars = buildThemeCssVariables(DEFAULT_TEMA_VISUAL);
+  assert.ok(vars['--color-acento-text'].startsWith('#'));
+  assert.ok(getContrastRatio(vars['--color-acento-text'], '#FFFFFF') >= 4.5);
+});
+
+test('A.6: calculateScorersLeaderboard ignores stats from non-finalizado matches (programado / wo_local / postergado)', () => {
+  const seed = buildSeedDataset();
+  const catMascId = seed.categorias[0].id;
+  const nonFinalStates = ['programado', 'wo_local', 'postergado'] as const;
+  const nonFinishedMatches = seed.partidos.map((p, idx) =>
+    p.categoria_id === catMascId
+      ? { ...p, estado: nonFinalStates[idx % nonFinalStates.length] }
+      : p
+  );
+
+  const publicStats = buildPublicStatsPayload({
+    categoriaId: catMascId,
+    estadisticas: seed.estadisticas,
+    planteles: seed.planteles,
+  });
+
+  // Verify the seed payload actually contains stats so the assertion is meaningful
+  assert.ok(Object.keys(publicStats.partidos).length >= 1);
+
+  const leaders = calculateScorersLeaderboard({
+    partidosStats: publicStats.partidos,
+    equipos: seed.equipos,
+    inscripciones: seed.inscripciones,
+    partidos: nonFinishedMatches,
+    categoriaId: catMascId,
+  });
+
+  // When no match is finalizado, leaderboard must be empty
+  assert.equal(leaders.length, 0);
 });

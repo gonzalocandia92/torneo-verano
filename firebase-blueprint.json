@@ -101,7 +101,7 @@
         },
         "copas_playoff": {
           "type": "object",
-          "description": "Mapa opcional (0 a 4 entradas) { [copa_id]: nombre } para cuadros de playoff independientes"
+          "description": "Mapa opcional (0 a 4 entradas) con claves fijas oro/plata/bronce/playoffs y nombre visible de 1 a 30 caracteres"
         }
       },
       "required": ["torneo_id", "nombre", "formato"]
@@ -292,10 +292,8 @@
         },
         "copa_id": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 20,
-          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
-          "description": "Slug de copa en playoffs (null en fase regular)"
+          "enum": ["oro", "plata", "bronce", "playoffs"],
+          "description": "Identificador fijo de copa en playoffs (null en fase regular)"
         },
         "numero_fecha": {
           "type": "integer"
@@ -663,19 +661,19 @@
     },
     "/torneos/{torneoId}": {
       "schema": { "$ref": "#/entities/Torneo" },
-      "description": "Torneos de básquet con tema_visual y max_jugadores_plantel (lectura pública, escritura Admin; IDs _index y _equipos reservados)."
+      "description": "Torneos de básquet con tema_visual y max_jugadores_plantel (get público, list y escritura solo Admin; URLs https; IDs _index y _equipos reservados)."
     },
     "/categorias/{categoriaId}": {
       "schema": { "$ref": "#/entities/Categoria" },
-      "description": "Categorías por torneo con mapa copas_playoff (lectura pública, escritura Admin)."
+      "description": "Categorías por torneo con mapa copas_playoff de claves fijas oro/plata/bronce/playoffs (get público, list y escritura solo Admin)."
     },
     "/zonas/{zonaId}": {
       "schema": { "$ref": "#/entities/Zona" },
-      "description": "Zonas por categoría (lectura pública, escritura Admin)."
+      "description": "Zonas por categoría (get público, list y escritura solo Admin)."
     },
     "/equipos/{equipoId}": {
       "schema": { "$ref": "#/entities/Equipo" },
-      "description": "Padrón global de equipos con descripcion (lectura pública, escritura Admin, update acotado por Delegado activo de su equipo)."
+      "description": "Padrón global de equipos con descripcion y escudo_url https (get público, list solo Admin, escritura Admin y update acotado por Delegado activo de su equipo)."
     },
     "/jugadores/{jugadorId}": {
       "schema": { "$ref": "#/entities/Jugador" },
@@ -683,11 +681,11 @@
     },
     "/inscripciones_equipos/{inscripcionId}": {
       "schema": { "$ref": "#/entities/InscripcionEquipo" },
-      "description": "Inscripciones de equipos con ID compuesto categoria_id__equipo_id (lectura pública, escritura Admin)."
+      "description": "Inscripciones de equipos con ID compuesto categoria_id__equipo_id (get público, list y escritura solo Admin)."
     },
     "/planteles_jugadores/{plantelId}": {
       "schema": { "$ref": "#/entities/PlantelJugador" },
-      "description": "Planteles públicos sin PII con ID compuesto categoria_id__jugador_id (lectura pública, escritura Admin o Delegado de su equipo antes de fecha_limite_lista)."
+      "description": "Planteles públicos sin PII con ID compuesto categoria_id__jugador_id (get público, list público acotado a limit <= 60 o Admin, escritura Admin o Delegado de su equipo antes de fecha_limite_lista)."
     },
     "/planteles_privado/{plantelId}": {
       "schema": { "$ref": "#/entities/PlantelJugadorPrivado" },
@@ -695,11 +693,11 @@
     },
     "/partidos/{partidoId}": {
       "schema": { "$ref": "#/entities/Partido" },
-      "description": "Fixture y resultados por categoría/zona (lectura pública, escritura Admin)."
+      "description": "Fixture y resultados por categoría/zona con validación de inscripciones y parciales completos 0..7 (get público, list y escritura solo Admin)."
     },
     "/estadisticas_partido/{statId}": {
       "schema": { "$ref": "#/entities/EstadisticaPartido" },
-      "description": "Puntos por jugador y partido para la tabla de goleadores (lectura pública sin PII, escritura solo Admin)."
+      "description": "Estadísticas por jugador y partido sin PII (get público, list y escritura solo Admin)."
     },
     "/invitaciones_delegados/{inviteId}": {
       "schema": { "$ref": "#/entities/InvitacionDelegado" },

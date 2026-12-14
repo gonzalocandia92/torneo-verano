@@ -62,25 +62,18 @@ export const PLAYOFF_FASE_CONFIG: Record<PlayoffFase, PlayoffFaseMeta> = {
   },
 };
 
-export function slugifyCopaId(nombre: string): string {
-  return nombre
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim()
-    .replace(/^copa\s+de\s+/i, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_COPA_ID_LENGTH);
-}
+export const COPA_PLAYOFF_IDS = ['oro', 'plata', 'bronce', 'playoffs'] as const;
+export type CopaPlayoffId = (typeof COPA_PLAYOFF_IDS)[number];
 
-export function isValidCopaId(copaId: string | null | undefined): copaId is string {
-  if (typeof copaId !== 'string') return false;
-  return (
-    copaId.length >= 1 &&
-    copaId.length <= MAX_COPA_ID_LENGTH &&
-    /^[a-z0-9]+(-[a-z0-9]+)*$/.test(copaId)
-  );
+export const COPA_PLAYOFF_DEFAULT_LABELS: Record<CopaPlayoffId, string> = {
+  oro: 'Copa de Oro',
+  plata: 'Copa de Plata',
+  bronce: 'Copa de Bronce',
+  playoffs: 'Playoffs',
+};
+
+export function isValidCopaId(copaId: string | null | undefined): copaId is CopaPlayoffId {
+  return typeof copaId === 'string' && (COPA_PLAYOFF_IDS as readonly string[]).includes(copaId);
 }
 
 export function isValidCopaNombre(nombre: string): boolean {
@@ -189,21 +182,17 @@ export interface PlayoffBracketStructure {
 }
 
 /**
- * Builds a deterministic, responsive bracket structure for a category (optionally scoped to `copaId`).
+ * Builds a deterministic, responsive bracket structure for a category and specific `copaId`.
  * Includes columns from the earliest populated main phase (octavos/cuartos/semis/final)
  * through Final, filling unscheduled slots with null placeholders so bracket lines align.
  */
 export function buildPlayoffBracket(
   partidosInCategory: Partido[],
-  copaId?: string | null
+  copaId: string
 ): PlayoffBracketStructure {
-  const playoffMatches = partidosInCategory.filter((p) => {
-    if (!isPlayoffFase(p.fase)) return false;
-    if (copaId !== undefined && copaId !== null) {
-      return p.copa_id === copaId;
-    }
-    return true;
-  });
+  const playoffMatches = partidosInCategory.filter(
+    (p) => isPlayoffFase(p.fase) && p.copa_id === copaId
+  );
 
   if (playoffMatches.length === 0) {
     return {

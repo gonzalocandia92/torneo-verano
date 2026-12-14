@@ -253,7 +253,10 @@ export const PlayoffsView: React.FC<PlayoffsViewProps> = ({
   const equipoMap = useMemo(() => new Map(equipos.map((e) => [e.id, e])), [equipos]);
 
   const bracket = useMemo(
-    () => buildPlayoffBracket(partidos, activeCopaId ?? undefined),
+    () =>
+      activeCopaId
+        ? buildPlayoffBracket(partidos, activeCopaId)
+        : { hasPlayoffs: false, rounds: [], thirdPlaceMatch: null, championInscripcionId: null },
     [partidos, activeCopaId]
   );
 
@@ -470,7 +473,11 @@ export const PlayoffsView: React.FC<PlayoffsViewProps> = ({
                           {isFinalRound && (
                             <Trophy
                               className="w-4 h-4"
-                              style={{ color: isOroCup ? 'var(--color-acento)' : 'var(--color-primario)' }}
+                              style={{
+                                color: isOroCup
+                                  ? 'var(--color-acento-text)'
+                                  : 'var(--color-primario)',
+                              }}
                             />
                           )}
                           <span>{round.label}</span>

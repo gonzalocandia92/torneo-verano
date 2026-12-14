@@ -93,7 +93,7 @@ test('Basketball no-tie, self-match, and strict W.O. score direction rules are e
   assert.ok(rulesSource.includes('data.puntos_visitante > data.puntos_local'));
 });
 
-test('Composite key uniqueness and safe HTTP(S) URLs are enforced', () => {
+test('Composite key uniqueness and HTTPS-only URLs are enforced', () => {
   assert.ok(rulesSource.includes("inscripcionId == (data.categoria_id + '__' + data.equipo_id)"));
   assert.ok(rulesSource.includes("plantelId == (data.categoria_id + '__' + data.jugador_id)"));
   assert.ok(
@@ -101,7 +101,8 @@ test('Composite key uniqueness and safe HTTP(S) URLs are enforced', () => {
       "'playoff__' + data.categoria_id + '__' + data.copa_id + '__' + data.fase + '__' + string(data.orden_llave)"
     )
   );
-  assert.ok(rulesSource.includes("matches('^https?://.+')"));
+  assert.ok(rulesSource.includes("matches('^https://.+')"));
+  assert.equal(rulesSource.includes('https?://'), false, 'http:// must never be allowed');
 });
 
 test('Playoff matches enforce valid copa_id in category, orden_llave bounds, and immutable fase/copa_id/orden_llave on update', () => {
@@ -125,15 +126,46 @@ test('estadisticas_partido is publicly readable, Admin-only write, non-PII, and 
 
   const matchBlock =
     rulesSource.match(/match \/estadisticas_partido\/\{statId\}[\s\S]*?\n    \}/)?.[0] ?? '';
-  assert.ok(matchBlock.includes('allow list: if true;'));
+  assert.ok(matchBlock.includes('allow get: if isValidId(statId);'));
+  assert.ok(matchBlock.includes('allow list: if isAdmin();'));
   assert.ok(matchBlock.includes('isValidEstadisticaPartido(incoming(), statId) && isAdmin()'));
   assert.ok(matchBlock.includes("'puntos', 'rebotes', 'asistencias', 'robos', 'tapones', 'valoracion'"));
+});
+
+test('Phase 2.3: base collections restrict list to Admin, planteles_jugadores caps public list <= 60, copas_playoff keys are fixed, and parciales/partidos are strictly validated', () => {
+  for (const col of [
+    'torneos',
+    'categorias',
+    'zonas',
+    'equipos',
+    'inscripciones_equipos',
+    'partidos',
+    'estadisticas_partido',
+  ]) {
+    const block =
+      rulesSource.match(new RegExp(`match \\/${col}\\/\\{[^}]+\\}[\\s\\S]*?\\n    \\}`))?.[0] ?? '';
+    assert.ok(block.includes('allow list: if isAdmin();'), `${col} must restrict list to isAdmin()`);
+    assert.equal(block.includes('allow list: if true;'), false, `${col} must not allow public list`);
+  }
+
+  const plantelBlock =
+    rulesSource.match(/match \/planteles_jugadores\/\{plantelId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.ok(
+    plantelBlock.includes('request.query.limit != null && request.query.limit <= 60'),
+    'planteles_jugadores must enforce query limit <= 60 for non-admins'
+  );
+
+  assert.ok(rulesSource.includes("function isValidCopasPlayoff(copas)"));
+  assert.ok(rulesSource.includes("['oro', 'plata', 'bronce', 'playoffs']"));
+  assert.ok(rulesSource.includes('function isValidParcialElement(parciales, idx)'));
+  assert.ok(rulesSource.includes("data.local_id.split('__')[0] == data.categoria_id"));
+  assert.ok(rulesSource.includes("data.visitante_id.split('__')[0] == data.categoria_id"));
 });
 
 test('Phase 2.2 tournament theme, quota, category playoff cups, and delegate team profile atomic _equipos consistency are enforced', () => {
   assert.ok(rulesSource.includes('function isValidTemaVisual(tema)'));
   assert.ok(rulesSource.includes("isOptionalIntRange(data, 'max_jugadores_plantel', 0, 100)"));
-  assert.ok(rulesSource.includes('data.copas_playoff is map && data.copas_playoff.size() <= 4'));
+  assert.ok(rulesSource.includes('isValidCopasPlayoff(data.copas_playoff)'));
   assert.ok(rulesSource.includes("isOptionalString(data, 'descripcion', 300)"));
 
   const equiposBlock =

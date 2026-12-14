@@ -37,7 +37,7 @@ export function isSafeHttpUrl(raw: string | null | undefined): boolean {
   if (trimmed.length > 500) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return parsed.protocol === 'https:';
   } catch {
     return false;
   }
@@ -193,14 +193,17 @@ export function isRosterDeadlinePassed(
   return now.getTime() > deadline.getTime();
 }
 
+const ARGENTINA_UTC_OFFSET_MS = -3 * 60 * 60 * 1000;
+
 export function formatDeadlineDateTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
+  const ar = new Date(d.getTime() + ARGENTINA_UTC_OFFSET_MS);
+  const dd = String(ar.getUTCDate()).padStart(2, '0');
+  const mm = String(ar.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = ar.getUTCFullYear();
+  const hh = String(ar.getUTCHours()).padStart(2, '0');
+  const min = String(ar.getUTCMinutes()).padStart(2, '0');
   return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
 
@@ -208,20 +211,41 @@ export function toDatetimeLocalValue(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
+  const ar = new Date(d.getTime() + ARGENTINA_UTC_OFFSET_MS);
+  const yyyy = String(ar.getUTCFullYear()).padStart(4, '0');
+  const mm = String(ar.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(ar.getUTCDate()).padStart(2, '0');
+  const hh = String(ar.getUTCHours()).padStart(2, '0');
+  const min = String(ar.getUTCMinutes()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
 }
 
 export function fromDatetimeLocalValue(localValue: string): string | null {
   const trimmed = localValue.trim();
   if (!trimmed) return null;
-  const d = new Date(trimmed);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const wallMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(wallMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  // Convert Argentina local wall clock (UTC-3) to exact UTC instant
+  const utcMs = wallMs - ARGENTINA_UTC_OFFSET_MS;
+  return new Date(utcMs).toISOString();
 }
 
 export function isReservedPublicSnapshotId(id: string): boolean {

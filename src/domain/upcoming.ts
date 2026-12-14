@@ -1,6 +1,7 @@
 import type { Partido } from './types';
 
 export const ARGENTINA_TIMEZONE = 'America/Argentina/Buenos_Aires';
+const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
 
 export interface WallClockParts {
@@ -51,7 +52,7 @@ export function getArgentinaNowParts(now: Date = new Date()): WallClockParts {
  * strictly as Argentina local wall-clock time (`America/Argentina/Buenos_Aires`).
  */
 export function parseArgentinaFechaHora(fechaHora: string): WallClockParts | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(fechaHora.trim());
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(fechaHora.trim());
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -63,6 +64,14 @@ export function parseArgentinaFechaHora(fechaHora: string): WallClockParts | nul
     return null;
   }
   const wallMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(wallMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
   const dateKey = `${match[1]}-${match[2]}-${match[3]}`;
   return { year, month, day, hour, minute, second, dateKey, wallMs };
 }
@@ -97,6 +106,7 @@ export function selectUpcomingMatches(
   now: Date = new Date()
 ): UpcomingMatchesResult {
   const arNow = getArgentinaNowParts(now);
+  const windowStartMs = arNow.wallMs - THREE_HOURS_MS;
   const limit48hMs = arNow.wallMs + FORTY_EIGHT_HOURS_MS;
 
   const upcoming = partidos
@@ -104,7 +114,7 @@ export function selectUpcomingMatches(
     .map((p) => ({ partido: p, parsed: parseArgentinaFechaHora(p.fecha_hora) }))
     .filter(
       (item): item is { partido: Partido; parsed: WallClockParts } =>
-        item.parsed !== null && item.parsed.wallMs >= arNow.wallMs
+        item.parsed !== null && item.parsed.wallMs >= windowStartMs
     )
     .sort((a, b) => {
       if (a.parsed.wallMs !== b.parsed.wallMs) return a.parsed.wallMs - b.parsed.wallMs;

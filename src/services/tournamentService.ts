@@ -4,16 +4,24 @@ import {
   collection,
   deleteField,
   doc,
+  documentId,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   where,
   writeBatch,
+  type DocumentData,
   type DocumentReference,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, isBootstrapAdminEmail } from '../lib/firebase';
@@ -51,6 +59,7 @@ import {
   deriveJugadorIdFromDni,
   formatNombreCompleto,
   isReservedPublicSnapshotId,
+  isRosterDeadlinePassed,
   isSafeHttpUrl,
   isValidDni,
   isValidDorsal,
@@ -88,10 +97,78 @@ import {
 } from '../domain/publicSnapshots';
 
 const MAX_BATCH_OPS = 450;
+const PAGINATION_PAGE_SIZE = 500;
+const MAX_PUBLIC_DOC_BYTES = 900 * 1024; // 900 KB safety threshold below Firestore's 1 MiB cap
 
 function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+function estimateSerializedBytes(payload: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(payload)).length;
+}
+
+async function fetchAllDocsPaginated(colName: string): Promise<QueryDocumentSnapshot[]> {
+  const docs: QueryDocumentSnapshot[] = [];
+  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  for (;;) {
+    const q: Query<DocumentData> = lastDoc
+      ? query(
+          collection(db, colName),
+          orderBy(documentId()),
+          startAfter(lastDoc),
+          limit(PAGINATION_PAGE_SIZE)
+        )
+      : query(collection(db, colName), orderBy(documentId()), limit(PAGINATION_PAGE_SIZE));
+
+    const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+    docs.push(...snap.docs);
+    if (snap.docs.length < PAGINATION_PAGE_SIZE) {
+      break;
+    }
+    lastDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  return docs;
+}
+
+function patchCachedIndex(updater: (torneos: Record<string, PublicTorneoSummary>) => void): void {
+  const cached = readPublicCache<PublicIndexDoc>(PUBLIC_CACHE_KEYS.index);
+  if (!cached) return;
+  const nextTorneos = { ...cached.torneos };
+  updater(nextTorneos);
+  writePublicCache(PUBLIC_CACHE_KEYS.index, {
+    ...cached,
+    torneos: nextTorneos,
+    actualizado_en: new Date().toISOString(),
+  });
+}
+
+function patchCachedEquipos(updater: (equipos: Record<string, Equipo>) => void): void {
+  const cached = readPublicCache<PublicEquiposDoc>(PUBLIC_CACHE_KEYS.equipos);
+  if (!cached) return;
+  const nextEquipos = { ...cached.equipos };
+  updater(nextEquipos);
+  writePublicCache(PUBLIC_CACHE_KEYS.equipos, {
+    ...cached,
+    equipos: nextEquipos,
+    actualizado_en: new Date().toISOString(),
+  });
+}
+
+function patchCachedTorneoDoc(
+  torneoId: string,
+  updater: (docData: PublicTorneoDoc) => PublicTorneoDoc
+): void {
+  const key = PUBLIC_CACHE_KEYS.torneo(torneoId);
+  const cached = readPublicCache<PublicTorneoDoc>(key);
+  if (!cached) return;
+  writePublicCache(key, {
+    ...updater(cached),
+    actualizado_en: new Date().toISOString(),
+  });
 }
 
 /**
@@ -409,6 +486,58 @@ export async function fetchPublicInitialPortalData(options?: {
   });
 }
 
+export interface AdminSnapshotsLoadResult {
+  snapshot: PublicTournamentSnapshot;
+  missingPublicDocs: string[];
+}
+
+/**
+ * Admin & Delegate snapshot fetch with explicit missing-document detection (A.3.1):
+ * reads `_index`, `_equipos`, and each `public_snapshots/{torneoId}` listed in `_index`.
+ */
+export async function fetchAllPublicSnapshotsWithStatus(
+  forceRefresh = false
+): Promise<AdminSnapshotsLoadResult> {
+  if (forceRefresh) {
+    clearPublicCache();
+  }
+  const [indexDoc, equiposDoc] = await Promise.all([
+    fetchPublicIndex(forceRefresh),
+    fetchPublicEquipos(forceRefresh),
+  ]);
+
+  const missingPublicDocs: string[] = [];
+  if (!indexDoc) missingPublicDocs.push('public_snapshots/_index');
+  if (!equiposDoc) missingPublicDocs.push('public_snapshots/_equipos');
+
+  if (!indexDoc) {
+    return {
+      snapshot: publicDocsToSnapshot({ indexDoc: null, equiposDoc, torneoDocs: [] }),
+      missingPublicDocs,
+    };
+  }
+
+  const torneoIds = Object.keys(indexDoc.torneos);
+  const docs = await Promise.all(
+    torneoIds.map((tid) => fetchPublicTorneoDoc(tid, forceRefresh))
+  );
+
+  docs.forEach((d, idx) => {
+    if (!d) {
+      missingPublicDocs.push(`public_snapshots/${torneoIds[idx]}`);
+    }
+  });
+
+  return {
+    snapshot: publicDocsToSnapshot({
+      indexDoc,
+      equiposDoc,
+      torneoDocs: docs.filter((d): d is PublicTorneoDoc => d !== null),
+    }),
+    missingPublicDocs,
+  };
+}
+
 /**
  * Admin & Delegate snapshot fetch: reads `_index`, `_equipos`, and each
  * `public_snapshots/{torneoId}` listed in `_index` (`2 + N_torneos` reads).
@@ -417,25 +546,8 @@ export async function fetchPublicInitialPortalData(options?: {
 export async function fetchAllPublicSnapshots(
   forceRefresh = false
 ): Promise<PublicTournamentSnapshot> {
-  const [indexDoc, equiposDoc] = await Promise.all([
-    fetchPublicIndex(forceRefresh),
-    fetchPublicEquipos(forceRefresh),
-  ]);
-
-  if (!indexDoc) {
-    return publicDocsToSnapshot({ indexDoc: null, equiposDoc, torneoDocs: [] });
-  }
-
-  const torneoIds = Object.keys(indexDoc.torneos);
-  const docs = await Promise.all(
-    torneoIds.map((tid) => fetchPublicTorneoDoc(tid, forceRefresh))
-  );
-
-  return publicDocsToSnapshot({
-    indexDoc,
-    equiposDoc,
-    torneoDocs: docs.filter((d): d is PublicTorneoDoc => d !== null),
-  });
+  const { snapshot } = await fetchAllPublicSnapshotsWithStatus(forceRefresh);
+  return snapshot;
 }
 
 // -----------------------------------------------------------------------------
@@ -450,7 +562,7 @@ export async function fetchPlantelesByInscripcion(
       query(
         collection(db, path),
         where('inscripcion_equipo_id', '==', inscripcionId),
-        limit(100)
+        limit(60)
       )
     );
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugador);
@@ -775,7 +887,7 @@ export async function deleteInvitacionDelegado(
 export async function saveTorneo(
   input: Omit<Torneo, 'id'> & { id?: string },
   existingTorneos: Torneo[]
-): Promise<string> {
+): Promise<Torneo> {
   const cleanNombre = input.nombre.trim().slice(0, 120);
   const cleanSlug = slugify(input.slug || cleanNombre);
   if (cleanNombre.length < 2) {
@@ -787,7 +899,7 @@ export async function saveTorneo(
     );
   }
   if (!isSafeHttpUrl(input.logo_url)) {
-    throw new Error('La URL del logo debe comenzar con https:// o http://.');
+    throw new Error('La URL del logo debe comenzar con https://.');
   }
 
   const temaVisual = resolveTemaVisual(input.tema_visual ?? DEFAULT_TEMA_VISUAL);
@@ -799,7 +911,7 @@ export async function saveTorneo(
     throw new Error('Los colores del tema visual deben ser códigos hexadecimales válidos (#RRGGBB).');
   }
   if (!isSafeHttpUrl(temaVisual.banner_url)) {
-    throw new Error('La URL del banner debe comenzar con https:// o http://.');
+    throw new Error('La URL del banner debe comenzar con https://.');
   }
   const cleanTema = {
     color_primario: temaVisual.color_primario,
@@ -847,11 +959,12 @@ export async function saveTorneo(
     tema_visual: cleanTema,
   };
 
-  const summary: PublicTorneoSummary = toPublicTorneoSummary({
+  const savedTorneo: Torneo = {
     id,
     ...payload,
-    fecha_limite_lista: input.fecha_limite_lista,
-  });
+    fecha_limite_lista: fechaLimiteTs ? fechaLimiteTs.toDate().toISOString() : null,
+  };
+  const summary: PublicTorneoSummary = toPublicTorneoSummary(savedTorneo);
 
   const path = `torneos/${id}`;
   try {
@@ -881,20 +994,39 @@ export async function saveTorneo(
       });
     }
 
-    batch.set(
+    // Strict update (never merge-set) so a missing _index is never overwritten with a 1-entry map
+    batch.update(
       indexRef,
-      {
-        torneos: { [id]: summary },
-        actualizado_en: serverTimestamp(),
-      },
-      { merge: true }
+      new FieldPath('torneos', id),
+      summary,
+      'actualizado_en',
+      serverTimestamp()
     );
 
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.index);
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(id));
-    return id;
+
+    patchCachedIndex((torneos) => {
+      torneos[id] = summary;
+    });
+    if (input.id) {
+      patchCachedTorneoDoc(id, (prev) => ({ ...prev, torneo: savedTorneo }));
+    } else {
+      writePublicCache<PublicTorneoDoc>(PUBLIC_CACHE_KEYS.torneo(id), {
+        torneo: savedTorneo,
+        categorias: {},
+        zonas: {},
+        inscripciones: {},
+        partidos: {},
+        actualizado_en: new Date().toISOString(),
+      });
+    }
+    return savedTorneo;
   } catch (error) {
+    if (isNotFoundError(error)) {
+      throw new Error(
+        'Faltan documentos públicos (_index o del torneo). Usá "Reconstruir datos públicos" antes de guardar.'
+      );
+    }
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }
@@ -902,6 +1034,16 @@ export async function saveTorneo(
 export async function deleteTorneo(torneoId: string): Promise<void> {
   const path = `torneos/${torneoId}`;
   try {
+    const catCountSnap = await getCountFromServer(
+      query(collection(db, 'categorias'), where('torneo_id', '==', torneoId))
+    );
+    const catCount = catCountSnap.data().count;
+    if (catCount > 0) {
+      throw new Error(
+        `No se puede eliminar el torneo porque tiene ${catCount} categoría${catCount === 1 ? '' : 's'} asociada${catCount === 1 ? '' : 's'}. Eliminá primero esas categorías.`
+      );
+    }
+
     const batch = writeBatch(db);
     batch.delete(doc(db, 'torneos', torneoId));
     batch.delete(doc(db, 'public_snapshots', torneoId));
@@ -913,16 +1055,21 @@ export async function deleteTorneo(torneoId: string): Promise<void> {
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.index);
+    patchCachedIndex((torneos) => {
+      delete torneos[torneoId];
+    });
     invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('No se puede eliminar')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 export async function saveCategoria(
   input: Omit<Categoria, 'id'> & { id?: string }
-): Promise<string> {
+): Promise<Categoria> {
   const nombre = input.nombre.trim().slice(0, 80);
   if (nombre.length < 2) {
     throw new Error('El nombre de la categoría debe tener al menos 2 caracteres.');
@@ -936,12 +1083,14 @@ export async function saveCategoria(
   const cleanCopas: Record<string, string> = {};
   for (const [copaId, copaNombre] of copaEntries) {
     const cleanId = copaId.trim().toLowerCase();
-    const cleanNombre = copaNombre.trim().slice(0, 40);
+    const cleanNombre = copaNombre.trim().slice(0, 30);
     if (!isValidCopaId(cleanId)) {
-      throw new Error(`El identificador de copa "${copaId}" no es válido.`);
+      throw new Error(
+        `El identificador de copa "${copaId}" no es válido. Claves permitidas: oro, plata, bronce o playoffs.`
+      );
     }
     if (!isValidCopaNombre(cleanNombre)) {
-      throw new Error('El nombre de cada copa debe tener entre 2 y 40 caracteres.');
+      throw new Error('El nombre de cada copa debe tener entre 1 y 30 caracteres.');
     }
     cleanCopas[cleanId] = cleanNombre;
   }
@@ -985,8 +1134,11 @@ export async function saveCategoria(
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(input.torneo_id));
-    return id;
+    patchCachedTorneoDoc(input.torneo_id, (prev) => ({
+      ...prev,
+      categorias: { ...prev.categorias, [id]: fullCat },
+    }));
+    return fullCat;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -995,6 +1147,25 @@ export async function saveCategoria(
 export async function deleteCategoria(categoriaId: string, torneoId: string): Promise<void> {
   const path = `categorias/${categoriaId}`;
   try {
+    const [zonasCnt, insCnt, partidosCnt] = await Promise.all([
+      getCountFromServer(query(collection(db, 'zonas'), where('categoria_id', '==', categoriaId))),
+      getCountFromServer(
+        query(collection(db, 'inscripciones_equipos'), where('categoria_id', '==', categoriaId))
+      ),
+      getCountFromServer(
+        query(collection(db, 'partidos'), where('categoria_id', '==', categoriaId))
+      ),
+    ]);
+    const deps: string[] = [];
+    if (zonasCnt.data().count > 0) deps.push(`${zonasCnt.data().count} zona(s)`);
+    if (insCnt.data().count > 0) deps.push(`${insCnt.data().count} inscripción(es) de equipos`);
+    if (partidosCnt.data().count > 0) deps.push(`${partidosCnt.data().count} partido(s)`);
+    if (deps.length > 0) {
+      throw new Error(
+        `No se puede eliminar la categoría porque tiene ${deps.join(', ')} asociados. Eliminá primero esos registros.`
+      );
+    }
+
     const batch = writeBatch(db);
     batch.delete(doc(db, 'categorias', categoriaId));
     batch.delete(doc(db, 'public_stats', categoriaId));
@@ -1006,9 +1177,16 @@ export async function deleteCategoria(categoriaId: string, torneoId: string): Pr
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
+    patchCachedTorneoDoc(torneoId, (prev) => {
+      const nextCats = { ...prev.categorias };
+      delete nextCats[categoriaId];
+      return { ...prev, categorias: nextCats };
+    });
     invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(categoriaId));
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('No se puede eliminar')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -1016,7 +1194,7 @@ export async function deleteCategoria(categoriaId: string, torneoId: string): Pr
 export async function saveZona(
   input: Omit<Zona, 'id'> & { id?: string },
   torneoId: string
-): Promise<string> {
+): Promise<Zona> {
   const nombre = input.nombre.trim().slice(0, 60);
   if (nombre.length < 1) {
     throw new Error('Ingresá un nombre para la zona.');
@@ -1047,8 +1225,11 @@ export async function saveZona(
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
-    return id;
+    patchCachedTorneoDoc(torneoId, (prev) => ({
+      ...prev,
+      zonas: { ...prev.zonas, [id]: fullZona },
+    }));
+    return fullZona;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -1057,6 +1238,21 @@ export async function saveZona(
 export async function deleteZona(zonaId: string, torneoId: string): Promise<void> {
   const path = `zonas/${zonaId}`;
   try {
+    const [insCnt, partidosCnt] = await Promise.all([
+      getCountFromServer(
+        query(collection(db, 'inscripciones_equipos'), where('zona_id', '==', zonaId))
+      ),
+      getCountFromServer(query(collection(db, 'partidos'), where('zona_id', '==', zonaId))),
+    ]);
+    const deps: string[] = [];
+    if (insCnt.data().count > 0) deps.push(`${insCnt.data().count} equipo(s) asignado(s)`);
+    if (partidosCnt.data().count > 0) deps.push(`${partidosCnt.data().count} partido(s)`);
+    if (deps.length > 0) {
+      throw new Error(
+        `No se puede eliminar la zona porque tiene ${deps.join(' y ')}. Reasigná o eliminá primero esos registros.`
+      );
+    }
+
     const batch = writeBatch(db);
     batch.delete(doc(db, 'zonas', zonaId));
     batch.update(
@@ -1067,8 +1263,15 @@ export async function deleteZona(zonaId: string, torneoId: string): Promise<void
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
+    patchCachedTorneoDoc(torneoId, (prev) => {
+      const nextZonas = { ...prev.zonas };
+      delete nextZonas[zonaId];
+      return { ...prev, zonas: nextZonas };
+    });
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('No se puede eliminar')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -1077,11 +1280,13 @@ export async function deleteZona(zonaId: string, torneoId: string): Promise<void
 // Atomic Admin CRUD: Equipos, Inscripciones, Jugadores y Planteles
 // -----------------------------------------------------------------------------
 export async function saveEquipo(
-  input: Omit<Equipo, 'id'> & { id?: string }
-): Promise<string> {
+  input: Omit<Equipo, 'id'> & { id?: string },
+  previousEquipo?: Equipo
+): Promise<Equipo> {
   const nombre = input.nombre.trim().slice(0, 100);
   const nombre_corto = input.nombre_corto.trim().toUpperCase().slice(0, 10);
   const color_primario = input.color_primario.trim();
+  const escudo_url = input.escudo_url?.trim() ? input.escudo_url.trim().slice(0, 500) : null;
   const descripcion = input.descripcion?.trim() ? input.descripcion.trim().slice(0, 300) : null;
 
   if (nombre.length < 2) {
@@ -1093,38 +1298,85 @@ export async function saveEquipo(
   if (!isValidHexColor(color_primario)) {
     throw new Error('Seleccioná un color primario hexadecimal válido (#RRGGBB).');
   }
-  if (!isSafeHttpUrl(input.escudo_url)) {
-    throw new Error('La URL del escudo debe comenzar con https:// o http://.');
+  if (!isSafeHttpUrl(escudo_url)) {
+    throw new Error('La URL del escudo debe comenzar con https://.');
   }
 
   const id = input.id || generateId('eq');
   const payload = {
     nombre,
     nombre_corto,
-    escudo_url: input.escudo_url?.trim() ? input.escudo_url.trim().slice(0, 500) : null,
+    escudo_url,
     color_primario,
     descripcion,
   };
+  const fullEquipo: Equipo = { id, ...payload };
   const path = `equipos/${id}`;
+  const equiposSnapRef = doc(db, 'public_snapshots', '_equipos');
+
   try {
     const batch = writeBatch(db);
     if (input.id) {
-      batch.update(doc(db, 'equipos', id), payload);
-    } else {
-      batch.set(doc(db, 'equipos', id), payload);
+      // Field-level diff (A.3.4): write ONLY modified fields via FieldPath('equipos', id, field)
+      // so concurrent delegate edits to untouched fields (e.g. descripcion/escudo_url) are never overwritten.
+      let baseline: Equipo | null = previousEquipo ?? null;
+      if (!baseline) {
+        const currentSnap = await getDoc(doc(db, 'equipos', id));
+        if (currentSnap.exists()) {
+          baseline = normalizeEquipoRaw(id, currentSnap.data() as Record<string, unknown>);
+        }
+      }
+
+      const fields = ['nombre', 'nombre_corto', 'escudo_url', 'color_primario', 'descripcion'] as const;
+      const baseUpdate: Partial<typeof payload> = {};
+      const snapArgs: unknown[] = [];
+
+      for (const field of fields) {
+        const prevVal = baseline ? (baseline[field] ?? null) : undefined;
+        const nextVal = payload[field];
+        if (!baseline || prevVal !== nextVal) {
+          (baseUpdate as Record<string, unknown>)[field] = nextVal;
+          snapArgs.push(new FieldPath('equipos', id, field), nextVal);
+        }
+      }
+
+      if (snapArgs.length === 0) {
+        return baseline ?? fullEquipo;
+      }
+
+      batch.update(doc(db, 'equipos', id), baseUpdate);
+      snapArgs.push('actualizado_en', serverTimestamp());
+      // @ts-expect-error Firestore update variadic overload with FieldPath pairs
+      batch.update(equiposSnapRef, ...snapArgs);
+      await batch.commit();
+
+      const mergedEquipo: Equipo = baseline ? { ...baseline, ...baseUpdate } : fullEquipo;
+      patchCachedEquipos((equipos) => {
+        equipos[id] = { ...(equipos[id] ?? mergedEquipo), ...baseUpdate, id };
+      });
+      return mergedEquipo;
     }
-    batch.set(
-      doc(db, 'public_snapshots', '_equipos'),
-      {
-        equipos: { [id]: { id, ...payload } },
-        actualizado_en: serverTimestamp(),
-      },
-      { merge: true }
+
+    batch.set(doc(db, 'equipos', id), payload);
+    // Strict update (never merge-set) so a missing _equipos is never overwritten with a 1-entry map
+    batch.update(
+      equiposSnapRef,
+      new FieldPath('equipos', id),
+      fullEquipo,
+      'actualizado_en',
+      serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.equipos);
-    return id;
+    patchCachedEquipos((equipos) => {
+      equipos[id] = fullEquipo;
+    });
+    return fullEquipo;
   } catch (error) {
+    if (isNotFoundError(error)) {
+      throw new Error(
+        'Falta el documento público de equipos (_equipos). Usá "Reconstruir datos públicos" antes de guardar.'
+      );
+    }
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }
@@ -1156,7 +1408,7 @@ export async function delegateUpdateEquipoProfile(input: {
     throw new Error('El nombre corto debe tener entre 2 y 10 caracteres.');
   }
   if (!isSafeHttpUrl(escudo_url)) {
-    throw new Error('La URL del escudo debe comenzar con https:// o http://.');
+    throw new Error('La URL del escudo debe comenzar con https://.');
   }
   if (!isValidHexColor(color_primario)) {
     throw new Error('El color primario del equipo no es válido.');
@@ -1201,19 +1453,9 @@ export async function delegateUpdateEquipoProfile(input: {
     await batch.commit();
 
     // Update sessionStorage cache in-place so returning to Portal Público costs 0 reads
-    const cachedEquipos = readPublicCache<PublicEquiposDoc>(PUBLIC_CACHE_KEYS.equipos);
-    if (cachedEquipos) {
-      writePublicCache(PUBLIC_CACHE_KEYS.equipos, {
-        ...cachedEquipos,
-        equipos: {
-          ...cachedEquipos.equipos,
-          [input.equipoId]: updatedEquipo,
-        },
-        actualizado_en: new Date().toISOString(),
-      });
-    } else {
-      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.equipos);
-    }
+    patchCachedEquipos((equipos) => {
+      equipos[input.equipoId] = updatedEquipo;
+    });
 
     return updatedEquipo;
   } catch (error) {
@@ -1229,6 +1471,27 @@ export async function delegateUpdateEquipoProfile(input: {
 export async function deleteEquipo(equipoId: string): Promise<void> {
   const path = `equipos/${equipoId}`;
   try {
+    const [insCnt, invCnt, perfCnt] = await Promise.all([
+      getCountFromServer(
+        query(collection(db, 'inscripciones_equipos'), where('equipo_id', '==', equipoId))
+      ),
+      getCountFromServer(
+        query(collection(db, 'invitaciones_delegados'), where('equipo_id', '==', equipoId))
+      ),
+      getCountFromServer(
+        query(collection(db, 'perfiles_usuario'), where('equipo_id', '==', equipoId))
+      ),
+    ]);
+    const deps: string[] = [];
+    if (insCnt.data().count > 0) deps.push(`${insCnt.data().count} inscripción(es) en torneos`);
+    if (invCnt.data().count > 0) deps.push(`${invCnt.data().count} invitación(es) de delegado`);
+    if (perfCnt.data().count > 0) deps.push(`${perfCnt.data().count} perfil(es) de delegado`);
+    if (deps.length > 0) {
+      throw new Error(
+        `No se puede eliminar el equipo porque tiene ${deps.join(', ')}. Quitá primero esas asociaciones.`
+      );
+    }
+
     const batch = writeBatch(db);
     batch.delete(doc(db, 'equipos', equipoId));
     batch.update(
@@ -1239,8 +1502,13 @@ export async function deleteEquipo(equipoId: string): Promise<void> {
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.equipos);
+    patchCachedEquipos((equipos) => {
+      delete equipos[equipoId];
+    });
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('No se puede eliminar')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -1255,7 +1523,7 @@ export async function saveInscripcionEquipo(
     isUpdate?: boolean;
   },
   torneoId: string
-): Promise<string> {
+): Promise<InscripcionEquipo> {
   const id = makeInscripcionId(input.categoria_id, input.equipo_id);
   const path = `inscripciones_equipos/${id}`;
   const ref = doc(db, 'inscripciones_equipos', id);
@@ -1308,8 +1576,11 @@ export async function saveInscripcionEquipo(
         );
       });
     }
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
-    return id;
+    patchCachedTorneoDoc(torneoId, (prev) => ({
+      ...prev,
+      inscripciones: { ...prev.inscripciones, [id]: fullIns },
+    }));
+    return fullIns;
   } catch (error) {
     if (error instanceof Error && error.message.includes('ya se encuentra inscripto')) {
       throw error;
@@ -1324,6 +1595,30 @@ export async function deleteInscripcionEquipo(
 ): Promise<void> {
   const path = `inscripciones_equipos/${inscripcionId}`;
   try {
+    const [plantelCnt, localPartidosCnt, visitPartidosCnt] = await Promise.all([
+      getCountFromServer(
+        query(
+          collection(db, 'planteles_jugadores'),
+          where('inscripcion_equipo_id', '==', inscripcionId)
+        )
+      ),
+      getCountFromServer(
+        query(collection(db, 'partidos'), where('local_id', '==', inscripcionId))
+      ),
+      getCountFromServer(
+        query(collection(db, 'partidos'), where('visitante_id', '==', inscripcionId))
+      ),
+    ]);
+    const deps: string[] = [];
+    const totalPartidos = localPartidosCnt.data().count + visitPartidosCnt.data().count;
+    if (plantelCnt.data().count > 0) deps.push(`${plantelCnt.data().count} jugador(es) en el plantel`);
+    if (totalPartidos > 0) deps.push(`${totalPartidos} partido(s) en el fixture`);
+    if (deps.length > 0) {
+      throw new Error(
+        `No se puede dar de baja la inscripción porque tiene ${deps.join(' y ')}. Eliminá primero esos registros.`
+      );
+    }
+
     const batch = writeBatch(db);
     batch.delete(doc(db, 'inscripciones_equipos', inscripcionId));
     batch.update(
@@ -1334,10 +1629,68 @@ export async function deleteInscripcionEquipo(
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
+    patchCachedTorneoDoc(torneoId, (prev) => {
+      const nextIns = { ...prev.inscripciones };
+      delete nextIns[inscripcionId];
+      return { ...prev, inscripciones: nextIns };
+    });
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('No se puede dar de baja')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+async function syncPublicStatsForPlayerAdmin(
+  jugadorId: string,
+  updates: {
+    nombre_completo?: string;
+    dorsalForCategoria?: { categoriaId: string; dorsal: number };
+  },
+  categoriaIds: string[]
+): Promise<void> {
+  const uniqueCats = Array.from(new Set(categoriaIds.filter(Boolean)));
+  if (uniqueCats.length === 0) return;
+
+  await Promise.all(
+    uniqueCats.map(async (categoriaId) => {
+      const statsRef = doc(db, 'public_stats', categoriaId);
+      const snap = await getDoc(statsRef);
+      if (!snap.exists()) return;
+      const raw = snap.data() as { partidos?: Record<string, Partial<PublicStatLine>[]> };
+      const partidosMap = raw.partidos ?? {};
+      let changed = false;
+      const nextPartidos: Record<string, PublicStatLine[]> = {};
+
+      for (const [partidoId, lines] of Object.entries(partidosMap)) {
+        if (!Array.isArray(lines)) continue;
+        nextPartidos[partidoId] = lines.map((rawLine) => {
+          const line = normalizePublicStatLineRaw(rawLine);
+          if (line.jugador_id !== jugadorId) return line;
+          const nextNombre = updates.nombre_completo ?? line.nombre_completo;
+          const nextDorsal =
+            updates.dorsalForCategoria && updates.dorsalForCategoria.categoriaId === categoriaId
+              ? updates.dorsalForCategoria.dorsal
+              : line.dorsal;
+          if (nextNombre !== line.nombre_completo || nextDorsal !== line.dorsal) {
+            changed = true;
+            return { ...line, nombre_completo: nextNombre, dorsal: nextDorsal };
+          }
+          return line;
+        });
+      }
+
+      if (!changed) return;
+      const batch = writeBatch(db);
+      batch.update(statsRef, {
+        partidos: nextPartidos,
+        actualizado_en: serverTimestamp(),
+      });
+      await batch.commit();
+      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(categoriaId));
+    })
+  );
 }
 
 async function syncPlayerDetailsAcrossRostersAdmin(
@@ -1350,7 +1703,7 @@ async function syncPlayerDetailsAcrossRostersAdmin(
     telefono: string | null;
   },
   excludePlantelId?: string
-): Promise<void> {
+): Promise<string[]> {
   const [rosterSnap, privSnap] = await Promise.all([
     getDocs(
       query(collection(db, 'planteles_jugadores'), where('jugador_id', '==', jugadorId), limit(100))
@@ -1360,9 +1713,13 @@ async function syncPlayerDetailsAcrossRostersAdmin(
     ),
   ]);
 
+  const affectedCategoriaIds = rosterSnap.docs
+    .map((d) => (d.data() as { categoria_id?: string }).categoria_id)
+    .filter((cid): cid is string => typeof cid === 'string' && cid.length > 0);
+
   const toUpdatePublic = rosterSnap.docs.filter((d) => d.id !== excludePlantelId);
   const toUpdatePriv = privSnap.docs.filter((d) => d.id !== excludePlantelId);
-  if (toUpdatePublic.length === 0 && toUpdatePriv.length === 0) return;
+  if (toUpdatePublic.length === 0 && toUpdatePriv.length === 0) return affectedCategoriaIds;
 
   const batch = writeBatch(db);
   toUpdatePublic.forEach((d) => {
@@ -1377,6 +1734,7 @@ async function syncPlayerDetailsAcrossRostersAdmin(
     });
   });
   await batch.commit();
+  return affectedCategoriaIds;
 }
 
 /**
@@ -1522,8 +1880,9 @@ export async function addOrUpdatePlantelJugador(params: {
       }
     });
 
+    let affectedCategoriaIds: string[] = [params.categoria_id];
     if (playerExisted) {
-      await syncPlayerDetailsAcrossRostersAdmin(
+      const syncedCats = await syncPlayerDetailsAcrossRostersAdmin(
         jugadorId,
         {
           nombre_completo: nombreCompleto,
@@ -1533,6 +1892,18 @@ export async function addOrUpdatePlantelJugador(params: {
           telefono: jugadorPayload.telefono,
         },
         plantelId
+      );
+      affectedCategoriaIds = [...affectedCategoriaIds, ...syncedCats];
+    }
+
+    if (params.isEdit || playerExisted) {
+      await syncPublicStatsForPlayerAdmin(
+        jugadorId,
+        {
+          nombre_completo: nombreCompleto,
+          dorsalForCategoria: { categoriaId: params.categoria_id, dorsal: params.dorsal },
+        },
+        affectedCategoriaIds
       );
     }
 
@@ -1575,8 +1946,13 @@ export async function delegateAddOrUpdatePlantelJugador(params: {
   isEdit?: boolean;
   existingJugadorId?: string;
   hasPrivateDoc?: boolean;
+  fechaLimiteLista?: string | null;
   equipoNombreByInscripcion?: Record<string, string>;
 }): Promise<string> {
+  if (isRosterDeadlinePassed(params.fechaLimiteLista)) {
+    throw new Error('La lista de buena fe está cerrada (venció el plazo).');
+  }
+
   const nombre = params.jugador.nombre.trim().slice(0, 80);
   const apellido = params.jugador.apellido.trim().slice(0, 80);
   if (!nombre || !apellido) {
@@ -1650,8 +2026,11 @@ export async function delegateAddOrUpdatePlantelJugador(params: {
       return plantelId;
     } catch (error) {
       if (isPermissionDeniedError(error)) {
+        if (isRosterDeadlinePassed(params.fechaLimiteLista)) {
+          throw new Error('La lista de buena fe está cerrada (venció el plazo).');
+        }
         throw new Error(
-          'No se pudo guardar: el plazo de lista de buena fe ya venció o tu delegación no está habilitada para este equipo.'
+          'No se pudo guardar: verificá que tu delegación siga activa para este equipo y que los datos cumplan las validaciones.'
         );
       }
       if (
@@ -1738,8 +2117,12 @@ export async function delegateAddOrUpdatePlantelJugador(params: {
           throw retryError;
         }
         if (isPermissionDeniedError(retryError)) {
+          if (isRosterDeadlinePassed(params.fechaLimiteLista)) {
+            throw new Error('La lista de buena fe está cerrada (venció el plazo).');
+          }
+          const detail = retryError instanceof Error ? retryError.message : String(retryError);
           throw new Error(
-            'No se pudo inscribir al jugador: verificá que el plazo de la lista de buena fe siga abierto y que tu cuenta de delegado esté activa.'
+            `No se pudo inscribir al jugador por permisos de seguridad (${detail}). Verificá tu delegación o contactá a la administración.`
           );
         }
         handleFirestoreError(retryError, OperationType.CREATE, `planteles_jugadores/${plantelId}`);
@@ -1779,7 +2162,7 @@ export async function removePlantelJugador(
 export async function savePartido(
   input: Omit<Partido, 'id'> & { id?: string },
   torneoId: string
-): Promise<string> {
+): Promise<{ partido: Partido; replacedId?: string }> {
   if (input.local_id === input.visitante_id) {
     throw new Error('El equipo local y el visitante deben ser distintos.');
   }
@@ -1890,12 +2273,22 @@ export async function savePartido(
         );
         await batch.commit();
       }
-      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
-      return targetId;
+      patchCachedTorneoDoc(torneoId, (prev) => ({
+        ...prev,
+        partidos: { ...prev.partidos, [targetId]: snapMatch },
+      }));
+      return { partido: snapMatch };
     }
 
-    // Moving a playoff match to a different copa/phase/orden_llave slot atomically
+    // Moving a playoff match to a different copa/phase/orden_llave slot atomically (A.4.2)
     if (playoffFase && input.id !== targetId) {
+      const statsCountSnap = await getCountFromServer(
+        query(collection(db, 'estadisticas_partido'), where('partido_id', '==', input.id))
+      );
+      if (statsCountSnap.data().count > 0) {
+        throw new Error('Borrá las estadísticas antes de mover el partido.');
+      }
+
       const oldRef = doc(db, 'partidos', input.id);
       const targetRef = doc(db, 'partidos', targetId);
       await runTransaction(db, async (tx) => {
@@ -1915,8 +2308,12 @@ export async function savePartido(
           serverTimestamp()
         );
       });
-      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
-      return targetId;
+      patchCachedTorneoDoc(torneoId, (prev) => {
+        const nextPartidos = { ...prev.partidos, [targetId]: snapMatch };
+        delete nextPartidos[input.id!];
+        return { ...prev, partidos: nextPartidos };
+      });
+      return { partido: snapMatch, replacedId: input.id };
     }
 
     // In-place update: omit immutable categoria_id, fase, copa_id, orden_llave per Firestore Rules
@@ -1942,10 +2339,17 @@ export async function savePartido(
       serverTimestamp()
     );
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
-    return targetId;
+    patchCachedTorneoDoc(torneoId, (prev) => ({
+      ...prev,
+      partidos: { ...prev.partidos, [targetId]: snapMatch },
+    }));
+    return { partido: snapMatch };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Ya existe un partido cargado')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Ya existe un partido cargado') ||
+        error.message.includes('Borrá las estadísticas antes de mover el partido'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -1982,7 +2386,11 @@ export async function deletePartido(
       );
     }
     await batch.commit();
-    invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.torneo(torneoId));
+    patchCachedTorneoDoc(torneoId, (prev) => {
+      const nextPartidos = { ...prev.partidos };
+      delete nextPartidos[partidoId];
+      return { ...prev, partidos: nextPartidos };
+    });
     invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(categoriaId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -2173,7 +2581,7 @@ async function commitOperationsInBatches(
 }
 
 // -----------------------------------------------------------------------------
-// Rebuild Precomputed Public Documents (Recovery / Seed / Reset)
+// Rebuild Precomputed Public Documents (Paginated + 900 KB Pre-Write Check)
 // -----------------------------------------------------------------------------
 export async function rebuildPublicSnapshots(): Promise<{
   torneos: number;
@@ -2182,65 +2590,61 @@ export async function rebuildPublicSnapshots(): Promise<{
 }> {
   try {
     const [
-      torneosSnap,
-      categoriasSnap,
-      zonasSnap,
-      equiposSnap,
-      inscripcionesSnap,
-      partidosSnap,
-      statsSnap,
-      plantelesSnap,
+      torneosDocs,
+      categoriasDocs,
+      zonasDocs,
+      equiposDocs,
+      inscripcionesDocs,
+      partidosDocs,
+      statsDocs,
+      plantelesDocs,
     ] = await Promise.all([
-      getDocs(query(collection(db, 'torneos'), limit(100))),
-      getDocs(query(collection(db, 'categorias'), limit(200))),
-      getDocs(query(collection(db, 'zonas'), limit(400))),
-      getDocs(query(collection(db, 'equipos'), limit(400))),
-      getDocs(query(collection(db, 'inscripciones_equipos'), limit(500))),
-      getDocs(query(collection(db, 'partidos'), limit(1000))),
-      getDocs(query(collection(db, 'estadisticas_partido'), limit(2000))),
-      getDocs(query(collection(db, 'planteles_jugadores'), limit(1000))),
+      fetchAllDocsPaginated('torneos'),
+      fetchAllDocsPaginated('categorias'),
+      fetchAllDocsPaginated('zonas'),
+      fetchAllDocsPaginated('equipos'),
+      fetchAllDocsPaginated('inscripciones_equipos'),
+      fetchAllDocsPaginated('partidos'),
+      fetchAllDocsPaginated('estadisticas_partido'),
+      fetchAllDocsPaginated('planteles_jugadores'),
     ]);
 
-    const torneos: Torneo[] = torneosSnap.docs.map((d) =>
+    const torneos: Torneo[] = torneosDocs.map((d) =>
       normalizeTorneoRaw(d.id, d.data() as Record<string, unknown>)
     );
-    const categorias = categoriasSnap.docs.map((d) =>
+    const categorias = categoriasDocs.map((d) =>
       normalizeCategoriaRaw(d.id, d.data() as Record<string, unknown>)
     );
-    const zonas = zonasSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Zona);
-    const equipos = equiposSnap.docs.map((d) =>
+    const zonas = zonasDocs.map((d) => ({ id: d.id, ...d.data() }) as Zona);
+    const equipos = equiposDocs.map((d) =>
       normalizeEquipoRaw(d.id, d.data() as Record<string, unknown>)
     );
-    const inscripciones = inscripcionesSnap.docs.map(
+    const inscripciones = inscripcionesDocs.map(
       (d) => ({ id: d.id, ...d.data() }) as InscripcionEquipo
     );
-    const partidos = partidosSnap.docs.map((d) =>
+    const partidos = partidosDocs.map((d) =>
       normalizePartidoRaw(d.id, d.data() as Record<string, unknown>)
     );
-    const estadisticas = statsSnap.docs.map((d) =>
+    const estadisticas = statsDocs.map((d) =>
       normalizeEstadisticaRaw(d.id, d.data() as Record<string, unknown>)
     );
-    const planteles = plantelesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugador);
+    const planteles = plantelesDocs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugador);
 
-    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    // Prepare all documents and check size (< 900 KB) BEFORE writing anything (A.3.2)
+    const indexMap = buildPublicIndexMap(torneos);
+    const equiposMap = buildPublicEquiposMap(equipos);
 
-    // 1. public_snapshots/_index
-    ops.push((batch) => {
-      batch.set(doc(db, 'public_snapshots', '_index'), {
-        torneos: buildPublicIndexMap(torneos),
-        actualizado_en: serverTimestamp(),
-      });
-    });
+    const sizeChecks: Array<{ label: string; data: unknown }> = [
+      { label: 'public_snapshots/_index', data: { torneos: indexMap } },
+      { label: 'public_snapshots/_equipos', data: { equipos: equiposMap } },
+    ];
 
-    // 2. public_snapshots/_equipos
-    ops.push((batch) => {
-      batch.set(doc(db, 'public_snapshots', '_equipos'), {
-        equipos: buildPublicEquiposMap(equipos),
-        actualizado_en: serverTimestamp(),
-      });
-    });
+    const torneoOutputs: Array<{
+      id: string;
+      firestoreTorneo: Record<string, unknown>;
+      payload: ReturnType<typeof buildPublicTorneoPayload>;
+    }> = [];
 
-    // 3. public_snapshots/{torneoId}
     for (const torneo of torneos) {
       if (isReservedPublicSnapshotId(torneo.id)) continue;
       const payload = buildPublicTorneoPayload({
@@ -2250,32 +2654,70 @@ export async function rebuildPublicSnapshots(): Promise<{
         inscripciones,
         partidos,
       });
-      const firestoreTorneo = {
-        ...payload.torneo,
-        fecha_limite_lista: toFirestoreTimestampOrNull(payload.torneo.fecha_limite_lista),
-      };
-      ops.push((batch) => {
-        batch.set(doc(db, 'public_snapshots', torneo.id), {
-          torneo: firestoreTorneo,
-          categorias: payload.categorias,
-          zonas: payload.zonas,
-          inscripciones: payload.inscripciones,
-          partidos: payload.partidos,
-          actualizado_en: serverTimestamp(),
-        });
+      sizeChecks.push({ label: `public_snapshots/${torneo.id}`, data: payload });
+      torneoOutputs.push({
+        id: torneo.id,
+        firestoreTorneo: {
+          ...payload.torneo,
+          fecha_limite_lista: toFirestoreTimestampOrNull(payload.torneo.fecha_limite_lista),
+        },
+        payload,
       });
     }
 
-    // 4. public_stats/{categoriaId}
-    for (const cat of categorias) {
+    const statsOutputs = categorias.map((cat) => {
       const statsPayload = buildPublicStatsPayload({
         categoriaId: cat.id,
         estadisticas,
         planteles,
       });
+      sizeChecks.push({ label: `public_stats/${cat.id}`, data: statsPayload });
+      return { id: cat.id, payload: statsPayload };
+    });
+
+    for (const check of sizeChecks) {
+      const bytes = estimateSerializedBytes(check.data);
+      if (bytes > MAX_PUBLIC_DOC_BYTES) {
+        const kb = Math.round(bytes / 1024);
+        throw new Error(
+          `Reconstrucción abortada sin escribir datos: ${check.label} pesa ~${kb} KB y supera el límite seguro de 900 KB por documento de Firestore.`
+        );
+      }
+    }
+
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    ops.push((batch) => {
+      batch.set(doc(db, 'public_snapshots', '_index'), {
+        torneos: indexMap,
+        actualizado_en: serverTimestamp(),
+      });
+    });
+
+    ops.push((batch) => {
+      batch.set(doc(db, 'public_snapshots', '_equipos'), {
+        equipos: equiposMap,
+        actualizado_en: serverTimestamp(),
+      });
+    });
+
+    for (const item of torneoOutputs) {
       ops.push((batch) => {
-        batch.set(doc(db, 'public_stats', cat.id), {
-          ...statsPayload,
+        batch.set(doc(db, 'public_snapshots', item.id), {
+          torneo: item.firestoreTorneo,
+          categorias: item.payload.categorias,
+          zonas: item.payload.zonas,
+          inscripciones: item.payload.inscripciones,
+          partidos: item.payload.partidos,
+          actualizado_en: serverTimestamp(),
+        });
+      });
+    }
+
+    for (const item of statsOutputs) {
+      ops.push((batch) => {
+        batch.set(doc(db, 'public_stats', item.id), {
+          ...item.payload,
           actualizado_en: serverTimestamp(),
         });
       });
@@ -2290,7 +2732,67 @@ export async function rebuildPublicSnapshots(): Promise<{
       statsDocs: categorias.length,
     };
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Reconstrucción abortada')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, 'public_snapshots');
+  }
+}
+
+/**
+ * Rebuilds ONLY `public_stats/{categoriaId}` from `estadisticas_partido` + `planteles_jugadores`
+ * so delegate/admin player name or dorsal changes propagate cleanly to Lideres & boxscores (A.3.5).
+ */
+export async function rebuildPublicStatsOnly(): Promise<{ statsDocs: number }> {
+  try {
+    const [categoriasDocs, statsDocs, plantelesDocs] = await Promise.all([
+      fetchAllDocsPaginated('categorias'),
+      fetchAllDocsPaginated('estadisticas_partido'),
+      fetchAllDocsPaginated('planteles_jugadores'),
+    ]);
+
+    const categorias = categoriasDocs.map((d) =>
+      normalizeCategoriaRaw(d.id, d.data() as Record<string, unknown>)
+    );
+    const estadisticas = statsDocs.map((d) =>
+      normalizeEstadisticaRaw(d.id, d.data() as Record<string, unknown>)
+    );
+    const planteles = plantelesDocs.map((d) => ({ id: d.id, ...d.data() }) as PlantelJugador);
+
+    const outputs = categorias.map((cat) => {
+      const payload = buildPublicStatsPayload({
+        categoriaId: cat.id,
+        estadisticas,
+        planteles,
+      });
+      const bytes = estimateSerializedBytes(payload);
+      if (bytes > MAX_PUBLIC_DOC_BYTES) {
+        throw new Error(
+          `Reconstrucción abortada sin escribir datos: public_stats/${cat.id} pesa ~${Math.round(bytes / 1024)} KB y supera el límite seguro de 900 KB.`
+        );
+      }
+      return { id: cat.id, payload };
+    });
+
+    const ops = outputs.map(
+      (item) => (batch: ReturnType<typeof writeBatch>) => {
+        batch.set(doc(db, 'public_stats', item.id), {
+          ...item.payload,
+          actualizado_en: serverTimestamp(),
+        });
+      }
+    );
+
+    await commitOperationsInBatches(ops);
+    for (const cat of categorias) {
+      invalidatePublicCacheKey(PUBLIC_CACHE_KEYS.stats(cat.id));
+    }
+    return { statsDocs: categorias.length };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Reconstrucción abortada')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, 'public_stats');
   }
 }
 
@@ -2427,8 +2929,8 @@ export async function resetDevDataWithSeed(
     }
 
     for (const colName of RESET_BASE_COLLECTIONS) {
-      const snap = await getDocs(collection(db, colName));
-      for (const d of snap.docs) {
+      const colDocs = await fetchAllDocsPaginated(colName);
+      for (const d of colDocs) {
         refsToDelete.push(d.ref);
         if (colName === 'torneos') torneoIdsToDelete.add(d.id);
         if (colName === 'categorias') categoriaIdsToDelete.add(d.id);

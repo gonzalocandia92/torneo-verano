@@ -45,6 +45,50 @@ function contrastRatio(lumA: number, lumB: number): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+export function getContrastRatio(hexA: string, hexB: string): number {
+  return contrastRatio(getRelativeLuminance(hexA), getRelativeLuminance(hexB));
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.floor(n)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((n) => n.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase()
+  );
+}
+
+/**
+ * Returns a darkened variant of `hex` guaranteed to achieve at least `minRatio` (default 4.5:1 WCAG AA)
+ * contrast when rendered as text/icons over a white (`#FFFFFF`) background.
+ */
+export function getAccessibleTextColorOnWhite(hex: string, minRatio = 4.5): string {
+  const safe = isValidHexColor(hex) ? hex.toUpperCase() : '#0F172A';
+  if (getContrastRatio(safe, '#FFFFFF') >= minRatio) {
+    return safe;
+  }
+  const r = parseInt(safe.slice(1, 3), 16);
+  const g = parseInt(safe.slice(3, 5), 16);
+  const b = parseInt(safe.slice(5, 7), 16);
+
+  let lo = 0;
+  let hi = 1;
+  let best = '#0F172A';
+  for (let i = 0; i < 24; i += 1) {
+    const mid = (lo + hi) / 2;
+    const candidate = rgbToHex(r * mid, g * mid, b * mid);
+    if (getContrastRatio(candidate, '#FFFFFF') >= minRatio) {
+      best = candidate;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return best;
+}
+
 /**
  * Returns `#FFFFFF` or `#0F172A` depending on which provides higher WCAG contrast
  * against `bgHex`, guaranteeing legibility for any admin-configured tournament palette.
@@ -65,5 +109,6 @@ export function buildThemeCssVariables(tema?: Partial<TemaVisual> | null): Recor
     '--color-primario-fg': getContrastTextColor(resolved.color_primario),
     '--color-secundario-fg': getContrastTextColor(resolved.color_secundario),
     '--color-acento-fg': getContrastTextColor(resolved.color_acento),
+    '--color-acento-text': getAccessibleTextColorOnWhite(resolved.color_acento),
   };
 }
